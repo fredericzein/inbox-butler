@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./credentials.json)",
+      "Read(./token.json)",
+      "Edit(./.env)",
+      "Edit(./credentials.json)",
+      "Edit(./token.json)",
+      "Bash(cat .env*)",
+      "Bash(cat credentials.json)",
+      "Bash(cat token.json)"
+    ]
+  }
+}

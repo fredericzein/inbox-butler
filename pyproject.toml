@@ -1,0 +1,6 @@
+[project]
+name = "inbox-butler"
+version = "0.1.0"
+description = "Daily Gmail -> to-do digest on Telegram, approved items go to Todoist"
+requires-python = ">=3.12"
+dependencies = []
