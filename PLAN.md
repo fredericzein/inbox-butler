@@ -46,6 +46,10 @@ you write any code.
 ### Step 2: Milestone 1: four "hello worlds" (2 h)
 Each client works on its own: print 5 email subjects, list Todoist tasks, Parley says hi,
 Telegram sends "hello". **Commit.**
+- [x] Gmail prints the 5 newest Primary-inbox subjects (`token.json` created)
+- [x] Todoist lists open tasks
+- [x] Parley replies to a ping
+- [x] Telegram bot sends "hello"
 
 ### Step 3: Milestone 2: extraction with fixtures (2 h)
 Save about 10 real emails (anonymised) as JSON fixtures, a mix of to-dos and noise. Then iterate
