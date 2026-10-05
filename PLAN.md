@@ -28,13 +28,13 @@ remembers what was already processed and proposed, so nothing is proposed twice.
 `PARLEY_API_KEY`). Drag `credentials.json` into the project folder yourself.
 - [x] **Telegram:** message @BotFather, run `/newbot`, and copy the token. Then get your chat ID.
 - [x] **Todoist:** go to Settings → Integrations → Developer and copy the API token.
-- [ ] **Google Cloud:** create a project, enable the Gmail API, and set up the OAuth consent screen
+- [x] **Google Cloud:** create a project, enable the Gmail API, and set up the OAuth consent screen
       (External, add yourself as a user). Create an OAuth client of type *Desktop app* and download
       `credentials.json`. Then **Publish the app → In production**. You'll see an "unverified app"
       warning when you log in; that's fine for personal use.
 - [x] **Parley:** save the key in `.env` and the docs in `docs/parley.md`. Confirm the MIT data-risk rule
       allows email content. **Do this before Step 3.**
-- [ ] Check all keys are stored. Each should print "set":
+- [x] Check all keys are stored. Each should print "set":
       `./scripts/set_secret.sh --check TODOIST_TOKEN` (repeat for each key)
 
 ### Step 1.5: Quick prototype in Chrome (15 min, optional)
