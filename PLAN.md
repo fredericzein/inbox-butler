@@ -26,13 +26,13 @@ remembers what was already processed and proposed, so nothing is proposed twice.
 **Never paste a key into the chat.** Store each one from your own terminal:
 `./scripts/set_secret.sh TELEGRAM_BOT_TOKEN` (and the same for `TELEGRAM_CHAT_ID`, `TODOIST_TOKEN`,
 `PARLEY_API_KEY`). Drag `credentials.json` into the project folder yourself.
-- [ ] **Telegram:** message @BotFather, run `/newbot`, and copy the token. Then get your chat ID.
-- [ ] **Todoist:** go to Settings → Integrations → Developer and copy the API token.
+- [x] **Telegram:** message @BotFather, run `/newbot`, and copy the token. Then get your chat ID.
+- [x] **Todoist:** go to Settings → Integrations → Developer and copy the API token.
 - [ ] **Google Cloud:** create a project, enable the Gmail API, and set up the OAuth consent screen
       (External, add yourself as a user). Create an OAuth client of type *Desktop app* and download
       `credentials.json`. Then **Publish the app → In production**. You'll see an "unverified app"
       warning when you log in; that's fine for personal use.
-- [ ] **Parley:** save the key in `.env` and the docs in `docs/parley.md`. Confirm the MIT data-risk rule
+- [x] **Parley:** save the key in `.env` and the docs in `docs/parley.md`. Confirm the MIT data-risk rule
       allows email content. **Do this before Step 3.**
 - [ ] Check all keys are stored. Each should print "set":
       `./scripts/set_secret.sh --check TODOIST_TOKEN` (repeat for each key)
