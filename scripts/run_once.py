@@ -86,7 +86,7 @@ def main():
         print_table(proposals, emails, skipped, duplicates)
         return
 
-    sent = asyncio.run(bot.send_digest(proposals))
+    sent = asyncio.run(bot.send_digest(proposals, duplicates))
     if not args.fixtures:
         pipeline.record_success(started_at, emails, proposals, skipped)
     print(f"Sent digest with {sent} to-do(s). Now run: uv run python -m butler.bot")

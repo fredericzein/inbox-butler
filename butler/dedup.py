@@ -4,6 +4,9 @@ Why simple word matching and not another LLM call: the extractor already sees my
 tasks, so it handles "same meaning, different words". This is a cheap, predictable safety net,
 and it's the only check that sees past proposals (e.g. ones I skipped).
 
+It leans towards "different" on purpose: a wrong "duplicate" silently loses a real to-do,
+while a missed duplicate only costs one Skip tap. Dropped items are also listed in the digest.
+
 Smoke test:  uv run python -m butler.dedup   (runs a few example comparisons)
 """
 
@@ -22,6 +25,11 @@ def words(title):
     return {w for w in re.findall(r"[a-z0-9]+", title.lower()) if w not in STOPWORDS}
 
 
+def numbers(title):
+    """'Submit pset 3 for 6.036' -> {'3', '6', '036'}"""
+    return {w for w in words(title) if any(c.isdigit() for c in w)}
+
+
 def similarity(a, b):
     """Share of words two titles have in common (0.0 = nothing, 1.0 = same words)."""
     wa, wb = words(a), words(b)
@@ -31,15 +39,14 @@ def similarity(a, b):
 
 
 def is_same(a, b):
-    """Same task if most words overlap, or one title's words (2+) all appear in the other.
+    """Same task only if the numbers match exactly AND most words overlap.
 
-    The second rule catches short titles: "Submit DMD" vs "Submit DMD form".
+    Numbers usually tell tasks apart ("problem set 3" vs "problem set 4"), so any
+    difference in numbers, or a number on one side only, means different tasks.
     """
-    if similarity(a, b) >= THRESHOLD:
-        return True
-    wa, wb = words(a), words(b)
-    smaller, bigger = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
-    return len(smaller) >= 2 and smaller <= bigger
+    if numbers(a) != numbers(b):
+        return False
+    return similarity(a, b) >= THRESHOLD
 
 
 def find_match(title, existing_titles):
@@ -71,12 +78,21 @@ def remove_duplicates(proposals, open_task_titles, past_titles):
 
 if __name__ == "__main__":
     examples = [
-        ("Pay Conservice utility bill", "Pay Conservice bill"),
-        ("Pay Conservice utility bill", "Pay the Conservice utility bill"),
-        ("Submit DMD", "Submit DMD form"),
-        ("Pay rent", "Pay Conservice bill"),
-        ("Ping Joelle about Amazon", "Follow up with Joelle on Amazon"),
+        # (title A, title B, should they count as the same task?)
+        ("Pay Conservice utility bill", "Pay Conservice bill", True),
+        ("Pay Conservice utility bill", "Pay the Conservice utility bill", True),
+        ("Submit DMD Assignment 1", "Submit DMD Assignment 2", False),
+        ("Submit DMD Assignment", "Submit DMD Assignment 2", False),
+        ("Submit problem set 3 for 6.036", "Submit problem set 4 for 6.036", False),
+        ("Submit problem set 3 for 6.036", "Submit 6.036 problem set 3", True),
+        ("Pay October rent", "Pay November rent", False),
+        ("Pay bill", "Pay Conservice bill", False),
+        ("Pay rent", "Pay Conservice bill", False),
     ]
-    for a, b in examples:
-        verdict = "DUPLICATE" if is_same(a, b) else "different"
-        print(f"{similarity(a, b):.2f} {verdict}:  {a!r} vs {b!r}")
+    all_ok = True
+    for a, b, expected in examples:
+        got = is_same(a, b)
+        all_ok &= got == expected
+        print(f"{'ok  ' if got == expected else 'FAIL'} {similarity(a, b):.2f} "
+              f"{'DUPLICATE' if got else 'different'}:  {a!r} vs {b!r}")
+    print("All examples OK" if all_ok else "Some examples FAILED")

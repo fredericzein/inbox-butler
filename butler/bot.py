@@ -90,8 +90,9 @@ def date_keyboard(p):
 
 # ---------- Sending the digest ----------
 
-async def send_digest(proposals, bot=None):
-    """Save each proposal in SQLite and send: one header + one message per proposal.
+async def send_digest(proposals, duplicates=(), bot=None):
+    """Save each proposal in SQLite and send: one header + one message per proposal,
+    then a note listing anything dropped as a duplicate (so nothing disappears silently).
 
     Pass `bot` when already inside the running bot (/checknew); scripts leave it out.
     Returns how many to-dos were sent.
@@ -99,18 +100,25 @@ async def send_digest(proposals, bot=None):
     if bot is None:
         load_dotenv()
         async with Bot(os.environ["TELEGRAM_BOT_TOKEN"]) as bot:
-            return await _send_digest(bot, proposals)
-    return await _send_digest(bot, proposals)
+            return await _send_digest(bot, proposals, duplicates)
+    return await _send_digest(bot, proposals, duplicates)
 
 
-async def _send_digest(bot, proposals):
+def render_duplicates(duplicates):
+    lines = [f"• <i>{html.escape(p['title'])}</i> ≈ {html.escape(match)}" for p, match in duplicates]
+    return "🔁 <b>Skipped as duplicate</b> (already a task or proposed recently):\n" + "\n".join(lines)
+
+
+async def _send_digest(bot, proposals, duplicates=()):
     # Updates to existing tasks come in Milestone 5; for now only new tasks reach the digest.
     proposals = [p for p in proposals if p["action"] == "new"]
     chat_id = _chat_id()
     today = date.today().strftime("%a %-d %b")
     if not proposals:
-        await bot.send_message(chat_id, f"📬 <b>Inbox Butler</b> · {today}\nNothing today ✅",
-                               parse_mode=ParseMode.HTML)
+        text = f"📬 <b>Inbox Butler</b> · {today}\nNothing today ✅"
+        if duplicates:
+            text += "\n\n" + render_duplicates(duplicates)
+        await bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
         return 0
     n = len(proposals)
     await bot.send_message(chat_id, f"📬 <b>Inbox Butler</b> · {today} · {n} to-do{'s' if n > 1 else ''}",
@@ -121,6 +129,8 @@ async def _send_digest(bot, proposals):
                                      reply_markup=add_skip_keyboard(pid),
                                      disable_web_page_preview=True)
         db.set_message_id(pid, msg.message_id)
+    if duplicates:
+        await bot.send_message(chat_id, render_duplicates(duplicates), parse_mode=ParseMode.HTML)
     return n
 
 
@@ -217,12 +227,12 @@ async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Gmail, Todoist and Parley calls are slow and not async: run them in a worker thread
         # so the bot keeps answering button taps meanwhile.
         emails = await asyncio.to_thread(pipeline.fetch_emails)
-        proposals, skipped, _ = await asyncio.to_thread(pipeline.find_proposals, emails)
+        proposals, skipped, duplicates = await asyncio.to_thread(pipeline.find_proposals, emails)
     except Exception:
         log.exception("/checknew failed")
         await update.message.reply_text("⚠️ Something went wrong. Check the bot's terminal for the error.")
         return
-    await send_digest(proposals, bot=context.bot)
+    await send_digest(proposals, duplicates, bot=context.bot)
     pipeline.record_success(started_at, emails, proposals, skipped)
     if skipped:
         await update.message.reply_text(f"⚠️ {len(skipped)} email(s) couldn't be processed and were skipped.")
