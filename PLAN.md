@@ -57,8 +57,8 @@ on the extraction prompt in `--dry-run` until the output looks right. This is wh
 - [x] `run_once.py --dry-run --fixtures` on 15 real emails: bill caught, newsletters/receipts/alerts ignored
 
 ### Step 4: Milestone 3: digest + buttons + create tasks (2 h)
-**New tasks only.** Send the digest, handle Add/Skip, and create the task in the Todoist Inbox with
-the email link. **Commit.**
+**New tasks only.** Send the digest, handle Add/Skip, ask for the deadline after every Add, then
+create the task in the Todoist Inbox with the email link. **Commit.**
 
 ### Step 5: Milestone 4: memory & dedup (1 h)
 SQLite: processed message IDs, proposals, and the last-run timestamp ("since last run").
@@ -134,11 +134,18 @@ DONE WHEN: Running on fixtures gives sensible to-dos and ignores newsletters/rec
 CONTEXT: Extraction works in --dry-run.
 GOAL: Send one Telegram digest: a header with date and count, then one message per proposal
 with title, due date, sender/subject, email link, and inline buttons [✅ Add] [⏭ Skip].
-On Add: create the task in the Todoist Inbox (content = title, due_string/due_date,
-description = email link + one-line reason). Edit the message to show "Added ✅" or "Skipped".
+On Add: ALWAYS ask for the deadline before creating anything. Edit the same message to
+"When is the deadline?" with buttons [<suggested date> (suggested)] (only if the LLM gave one)
+[Today] [Tomorrow] [This Fri] [Next Mon] [No date], and also accept a typed reply
+(e.g. "next thursday"), passed to Todoist as due_string. Then create the task in the Todoist
+Inbox (content = title, due_date or due_string, description = email link + one-line reason)
+and edit the message to "Added ✅ (due <date>)". On Skip: edit it to "Skipped".
 CONSTRAINTS: New tasks only for now. callback_data is max 64 bytes, so store proposals in SQLite and
-put only "add:<id>"/"skip:<id>" on the buttons. Tapping a button twice must not create two tasks.
-DONE WHEN: `run_once.py` (live) sends the digest, and tapping Add creates exactly one correct task.
+put only short codes on buttons ("add:<id>", "skip:<id>", "due:<id>:<choice>"). Add moves the
+proposal to status awaiting_date; only picking a date writes to Todoist. A typed reply applies to
+the most recent proposal awaiting a date. Tapping any button twice must not create two tasks.
+DONE WHEN: `run_once.py` (live) sends the digest; tapping Add then a date (or typing one) creates
+exactly one correct task with that deadline.
 ```
 
 **Milestone 4**

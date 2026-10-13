@@ -23,7 +23,9 @@ step we're on. When a step is verified working, tick its boxes in PLAN.md.
 - Digest: 7:30am local time, every day. If there are no to-dos, still send "Nothing today ✅".
   On startup, if the last run was >20h ago, run immediately (catch-up after laptop sleep).
 - Storage: local SQLite file (`butler.db`). Tables: processed Gmail message IDs, proposals
-  (short id, type new/update, payload JSON, status pending/approved/skipped), run log.
+  (short id, type new/update, payload JSON, status pending/awaiting_date/approved/skipped), run log.
+- After tapping Add, the bot ALWAYS asks for the deadline (suggested date first, Today, Tomorrow,
+  This Fri, Next Mon, No date, or a typed date sent to Todoist as `due_string`).
 - Telegram callback_data is limited to 64 bytes → buttons carry only `add:<id>` / `skip:<id>`;
   the full proposal lives in SQLite.
 
