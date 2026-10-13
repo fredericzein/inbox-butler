@@ -54,7 +54,8 @@ step we're on. When a step is verified working, tick its boxes in PLAN.md.
 - `butler/todoist_client.py` – list open tasks, create task, update task
 - `butler/extractor.py`     – Parley call: emails + open tasks → list of proposals (new/update)
 - `butler/db.py`            – SQLite helpers
-- `butler/pipeline.py`      – fetch → extract, shared by run_once.py and /checknew
+- `butler/dedup.py`         – drop proposals whose title matches an open task / recent proposal
+- `butler/pipeline.py`      – fetch → extract → dedup, shared by run_once.py and /checknew
 - `butler/bot.py`           – Telegram digest, button handlers, commands (/checknew,
                               /checkexisting, /help, only for my chat), daily job (entry point)
 - `scripts/run_once.py`     – run the pipeline once now (`--dry-run` prints instead of sending)

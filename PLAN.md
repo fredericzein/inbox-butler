@@ -60,10 +60,12 @@ on the extraction prompt in `--dry-run` until the output looks right. This is wh
 **New tasks only.** Send the digest, handle Add/Skip, ask for the deadline after every Add, then
 create the task in the Todoist Inbox with the email link. **Commit.**
 - [x] Digest sent; Add → deadline (button or typed) → exactly one Inbox task with email link; Skip works
-- [x] Bonus: bot commands /checknew (run now, last 24h), /checkexisting (list open tasks), /help
+- [x] Bonus: bot commands /checknew (run now), /checkexisting (list open tasks), /help
 
 ### Step 5: Milestone 4: memory & dedup (1 h)
 SQLite: processed message IDs, proposals, and the last-run timestamp ("since last run").
+- [x] `run_once.py` twice in a row: run 1 processes new mail, run 2 finds 0 emails → "Nothing today ✅"
+- [x] Duplicate titles dropped (open tasks, proposals from the last 30 days, same batch) via word matching
 
 ### Step 6: Milestone 5: updates to existing tasks (2 h)
 Pass open Todoist tasks to the LLM so it can return `update` with a `task_id`. Add Update/Skip buttons

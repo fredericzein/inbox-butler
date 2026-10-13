@@ -2,9 +2,11 @@
 
 Usage:  uv run python scripts/run_once.py [--dry-run] [--fixtures]
 
---fixtures  read emails from tests/fixtures/*.json instead of the last 24h of Gmail
---dry-run   print the proposals as a table instead of sending them (never touches Telegram,
-            SQLite or Todoist)
+--fixtures  read emails from tests/fixtures/*.json instead of Gmail (new mail since the last run)
+--dry-run   print the proposals as a table instead of sending them (never sends to Telegram,
+            never writes to SQLite or Todoist)
+
+Only a live Gmail run (no flags) records the run and marks emails as processed.
 
 Without --dry-run it sends the Telegram digest. Then run `uv run python -m butler.bot` to
 handle your taps. Nothing reaches Todoist without a tap.
@@ -13,6 +15,7 @@ handle your taps. Nothing reaches Todoist without a tap.
 import argparse
 import asyncio
 import logging
+from datetime import datetime
 import sys
 import textwrap
 from pathlib import Path
@@ -29,7 +32,7 @@ def _cut(text, width):
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
-def print_table(proposals, emails, skipped):
+def print_table(proposals, emails, skipped, duplicates):
     print(f"\n{len(proposals)} proposals from {len(emails)} emails\n")
     if proposals:
         header = f"{'#':>2}  {'ACTION':<6}  {'CONF':>4}  {'DUE':<10}  {'TITLE':<45}  REASON"
@@ -48,7 +51,13 @@ def print_table(proposals, emails, skipped):
             print()
 
     # Emails that produced nothing: handy to check that newsletters/receipts were ignored.
-    used = {p["email_id"] for p in proposals} | set(skipped)
+    if duplicates:
+        print(f"Dropped as duplicates ({len(duplicates)}):")
+        for p, match in duplicates:
+            print(f"  - {_cut(p['title'], 45)}  ≈ {_cut(match, 45)}")
+        print()
+
+    used = {p["email_id"] for p in proposals} | {p["email_id"] for p, _ in duplicates} | set(skipped)
     ignored = [e for e in emails if e["id"] not in used]
     if ignored:
         print(f"Ignored ({len(ignored)}):")
@@ -66,17 +75,20 @@ def main():
 
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
+    started_at = datetime.now()  # saved as "since" for the next run, so nothing slips through
     emails = pipeline.fetch_emails(use_fixtures=args.fixtures)
     if args.fixtures and not emails:
         sys.exit("No fixtures yet. Run: uv run python scripts/save_fixtures.py")
     print(f"Extracting from {len(emails)} emails…")
-    proposals, skipped, _ = pipeline.find_proposals(emails)
+    proposals, skipped, duplicates = pipeline.find_proposals(emails)
 
     if args.dry_run:
-        print_table(proposals, emails, skipped)
+        print_table(proposals, emails, skipped, duplicates)
         return
 
     sent = asyncio.run(bot.send_digest(proposals))
+    if not args.fixtures:
+        pipeline.record_success(started_at, emails, proposals, skipped)
     print(f"Sent digest with {sent} to-do(s). Now run: uv run python -m butler.bot")
     if skipped:
         print(f"Skipped after failed extraction: {', '.join(skipped)}")

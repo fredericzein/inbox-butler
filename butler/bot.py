@@ -4,7 +4,7 @@ Send a digest:     uv run python scripts/run_once.py            (see that file)
 Listen for taps:   uv run python -m butler.bot                  (Ctrl+C to stop)
 
 Commands in the chat (only answered for TELEGRAM_CHAT_ID):
-  /checknew       run the pipeline now on the last 24h of email and send a digest
+  /checknew       run the pipeline now on new email since the last run and send a digest
   /checkexisting  list my open Todoist tasks (read-only)
   /help           list the commands
 
@@ -16,7 +16,7 @@ import asyncio
 import html
 import logging
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import requests
 from dotenv import load_dotenv
@@ -199,7 +199,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------- Commands ----------
 
 COMMANDS = [
-    ("checknew", "Check the last 24h of email for to-dos now"),
+    ("checknew", "Check new email (since the last run) for to-dos now"),
     ("checkexisting", "List my open Todoist tasks"),
     ("help", "What can this bot do?"),
 ]
@@ -211,7 +211,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🔎 Checking the last 24h of email… (about a minute)")
+    await update.message.reply_text("🔎 Checking new email since the last run… (about a minute)")
+    started_at = datetime.now()
     try:
         # Gmail, Todoist and Parley calls are slow and not async: run them in a worker thread
         # so the bot keeps answering button taps meanwhile.
@@ -222,6 +223,7 @@ async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⚠️ Something went wrong. Check the bot's terminal for the error.")
         return
     await send_digest(proposals, bot=context.bot)
+    pipeline.record_success(started_at, emails, proposals, skipped)
     if skipped:
         await update.message.reply_text(f"⚠️ {len(skipped)} email(s) couldn't be processed and were skipped.")
 
