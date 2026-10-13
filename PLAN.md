@@ -54,6 +54,7 @@ Telegram sends "hello". **Commit.**
 ### Step 3: Milestone 2: extraction with fixtures (2 h)
 Save about 10 real emails (anonymised) as JSON fixtures, a mix of to-dos and noise. Then iterate
 on the extraction prompt in `--dry-run` until the output looks right. This is where quality comes from.
+- [x] `run_once.py --dry-run --fixtures` on 15 real emails: bill caught, newsletters/receipts/alerts ignored
 
 ### Step 4: Milestone 3: digest + buttons + create tasks (2 h)
 **New tasks only.** Send the digest, handle Add/Skip, and create the task in the Todoist Inbox with
@@ -175,7 +176,9 @@ You are an assistant that finds action items for {MY_NAME} ({MY_EMAIL}) in their
 
 An action item is something {MY_NAME} personally needs to do: reply with information, submit,
 sign, pay, register, prepare, attend-and-prepare, or follow up. NOT action items: newsletters,
-receipts, notifications, FYIs, marketing, things others will do, events with no prep needed.
+receipts, notifications, FYIs, marketing, things others will do, events with no prep needed,
+security/login alerts and sign-in codes (unless they ask for a specific action). Bills with an
+amount due ARE action items ("Pay ...").
 
 Today is {TODAY} ({WEEKDAY}). Convert relative dates ("by Friday") to YYYY-MM-DD.
 
@@ -191,7 +194,7 @@ Never propose something already covered by an open task without changes.
 Return ONLY JSON:
 {"items":[{"action":"new|update","email_id":"...","task_id":null,
 "title":"verb-first, ≤ 10 words","due_date":"YYYY-MM-DD or null",
-"changes":{}, "reason":"≤ 15 words why", "confidence":0.0-1.0}]}
+"changes":{"title":null,"due_date":null}, "reason":"≤ 15 words why", "confidence":0.0-1.0}]}
 
 EMAILS:
 {EMAILS_JSON}   // [{id, thread_id, from, subject, date, body}]
