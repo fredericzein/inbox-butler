@@ -71,6 +71,8 @@ SQLite: processed message IDs, proposals, and the last-run timestamp ("since las
 ### Step 6: Milestone 5: updates to existing tasks (2 h)
 Pass open Todoist tasks to the LLM so it can return `update` with a `task_id`. Add Update/Skip buttons
 and show the before → after change in the digest.
+- [x] Conservice fixture → correct update (due 16 Oct → 1 Nov); Skip leaves the task unchanged and the
+      same update is never proposed again; Update changes only the listed field (tested on a throwaway task)
 
 ### Step 7: Milestone 6: run daily (1 h)
 JobQueue at 7:30 and catch-up on startup. A `launchd` agent keeps the bot running after login.
@@ -199,9 +201,13 @@ Here are {MY_NAME}'s current open Todoist tasks:
 
 For each email below, decide:
 - "new": an action item not covered by any open task
-- "update": an email that changes an existing task (deadline, details). Include task_id.
+- "update": an email that changes an existing task (deadline, details). Include task_id,
+  set "title" to the task's current content, and in "changes" fill only the fields that
+  change (leave the others null).
 - or nothing.
 Never propose something already covered by an open task without changes.
+Choose "update" only when you are confident the email is about that exact task. If unsure,
+propose "new" and mention the possible matching task in the reason.
 
 Return ONLY JSON:
 {"items":[{"action":"new|update","email_id":"...","task_id":null,

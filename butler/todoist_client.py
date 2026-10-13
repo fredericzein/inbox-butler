@@ -1,4 +1,4 @@
-"""Todoist client: list open tasks (create/update come in later milestones).
+"""Todoist client: list open tasks, create a task, update a task.
 
 Smoke test:  uv run python -m butler.todoist_client
 """
@@ -54,7 +54,22 @@ def create_task(content, description="", due_date=None, due_string=None):
     return resp.json()
 
 
-# The smoke test only lists tasks: it never creates one.
+def update_task(task_id, title=None, due_date=None):
+    """Change only the given fields of an existing task and return the updated task.
+
+    Raises requests.HTTPError if Todoist refuses (e.g. 404 if the task was deleted).
+    """
+    body = {}
+    if title:
+        body["content"] = title
+    if due_date:
+        body["due_date"] = due_date
+    resp = requests.post(f"{API_URL}/tasks/{task_id}", headers=_headers(), json=body, timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+
+# The smoke test only lists tasks: it never creates or changes one.
 if __name__ == "__main__":
     tasks = list_open_tasks()
     print(f"{len(tasks)} open Todoist tasks:")

@@ -115,12 +115,12 @@ def latest_awaiting_date():
     return _to_dict(row)
 
 
-def recent_proposal_titles(days=30):
-    """Titles of every proposal (any status) from the last `days` days."""
+def recent_proposals(days=30):
+    """Every proposal (any status) from the last `days` days, as dicts."""
     since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     with connect() as conn:
-        rows = conn.execute("SELECT payload FROM proposals WHERE created_at >= ?", (since,)).fetchall()
-    return [json.loads(r["payload"])["title"] for r in rows]
+        rows = conn.execute("SELECT * FROM proposals WHERE created_at >= ?", (since,)).fetchall()
+    return [_to_dict(r) for r in rows]
 
 
 # ---------- Processed emails and runs ----------

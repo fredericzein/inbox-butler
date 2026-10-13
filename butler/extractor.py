@@ -36,9 +36,13 @@ Here are {my_name}'s current open Todoist tasks:
 
 For each email below, decide:
 - "new": an action item not covered by any open task
-- "update": an email that changes an existing task (deadline, details). Include task_id.
+- "update": an email that changes an existing task (deadline, details). Include task_id,
+  set "title" to the task's current content, and in "changes" fill only the fields that
+  change (leave the others null).
 - or nothing.
 Never propose something already covered by an open task without changes.
+Choose "update" only when you are confident the email is about that exact task. If unsure,
+propose "new" and mention the possible matching task in the reason.
 
 Return ONLY JSON:
 {{"items":[{{"action":"new|update","email_id":"...","task_id":null,
@@ -136,7 +140,7 @@ def build_prompt(email, open_tasks, today=None):
     )
 
 
-def validate(raw_text, email, open_task_ids):
+def validate(raw_text, email, tasks_by_id):
     """Parse and check the model's reply. Returns a list of clean proposal dicts.
 
     We check even though json_schema should guarantee the shape: docs/parley.md says
@@ -169,11 +173,23 @@ def validate(raw_text, email, open_task_ids):
         if not 0.0 <= confidence <= 1.0:
             raise ExtractionError(f"confidence {confidence} out of range")
         task_id = item.get("task_id")
-        if action == "update" and task_id not in open_task_ids:
+        if action == "update" and task_id not in tasks_by_id:
             raise ExtractionError(f"update points to unknown task_id {task_id!r}")
         changes = item.get("changes") or {}
         if changes.get("due_date") and not DATE_RE.match(str(changes["due_date"])):
             raise ExtractionError(f"bad changes.due_date {changes['due_date']!r}")
+        changes = {k: v for k, v in changes.items() if v is not None}
+
+        before = None
+        if action == "update":
+            # Remember the task as it is now, so the digest can show before → after,
+            # and drop "changes" that are already true (e.g. same due date).
+            task = tasks_by_id[task_id]
+            before = {"title": task["content"], "due_date": ((task.get("due") or {}).get("date") or "")[:10] or None}
+            changes = {k: v for k, v in changes.items() if v != before[k]}
+            if not changes:
+                log.info("email %s: update for task %s changes nothing, dropped", email["id"], task_id)
+                continue
 
         proposals.append({
             "action": action,
@@ -183,7 +199,8 @@ def validate(raw_text, email, open_task_ids):
             "task_id": task_id if action == "update" else None,
             "title": title,
             "due_date": due,
-            "changes": {k: v for k, v in changes.items() if v is not None},
+            "changes": changes,
+            "before": before,  # the task's current title/due (updates only)
             "reason": (item.get("reason") or "").strip(),
             "confidence": confidence,
             "email_link": f"https://mail.google.com/mail/u/0/#all/{email['thread_id']}",
@@ -216,11 +233,11 @@ def extract_one(email, open_tasks, client=None, model=None):
     client = client or get_client()
     model = model or os.environ.get("PARLEY_MODEL", DEFAULT_MODEL)
     prompt = build_prompt(email, open_tasks)
-    open_task_ids = {t["id"] for t in open_tasks}
+    tasks_by_id = {t["id"]: t for t in open_tasks}
 
     for attempt in (1, 2):
         try:
-            return validate(_ask_parley(client, model, prompt), email, open_task_ids)
+            return validate(_ask_parley(client, model, prompt), email, tasks_by_id)
         except ExtractionError as e:
             # Log the email ID and the reason only, never the body or the model's reply.
             log.warning("email %s: attempt %d failed: %s", email["id"], attempt, e)

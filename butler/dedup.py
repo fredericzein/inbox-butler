@@ -1,4 +1,7 @@
-"""Drop proposals whose title matches an open Todoist task or a recent past proposal.
+"""Drop proposals that were already handled.
+
+- "new": title matches an open Todoist task or a recent past proposal.
+- "update": the same change to the same task was already proposed recently.
 
 Why simple word matching and not another LLM call: the extractor already sees my open Todoist
 tasks, so it handles "same meaning, different words". This is a cheap, predictable safety net,
@@ -57,21 +60,31 @@ def find_match(title, existing_titles):
     return None
 
 
-def remove_duplicates(proposals, open_task_titles, past_titles):
+def update_key(p):
+    """What makes two update proposals 'the same': same task, same changes."""
+    return (p["task_id"], tuple(sorted(p["changes"].items())))
+
+
+def remove_duplicates(proposals, open_task_titles, past_proposals):
     """Returns (kept, dropped). Each dropped item is (proposal, matching title).
 
-    Only "new" proposals are checked: an "update" is meant to point at an existing task.
-    Also catches two emails in the same batch producing the same to-do.
+    Also catches two emails in the same batch producing the same to-do or update.
     """
     kept, dropped = [], []
-    seen = list(open_task_titles) + list(past_titles)
+    seen_titles = list(open_task_titles) + [p["title"] for p in past_proposals if p["action"] == "new"]
+    seen_updates = {update_key(p) for p in past_proposals if p["action"] == "update"}
     for p in proposals:
         if p["action"] == "new":
-            match = find_match(p["title"], seen)
+            match = find_match(p["title"], seen_titles)
             if match:
                 dropped.append((p, match))
                 continue
-            seen.append(p["title"])
+            seen_titles.append(p["title"])
+        else:
+            if update_key(p) in seen_updates:
+                dropped.append((p, f"same update already proposed for “{p['title']}”"))
+                continue
+            seen_updates.add(update_key(p))
         kept.append(p)
     return kept, dropped
 

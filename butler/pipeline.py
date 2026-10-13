@@ -45,7 +45,7 @@ def find_proposals(emails):
     proposals, duplicates = dedup.remove_duplicates(
         proposals,
         open_task_titles=[t["content"] for t in open_tasks],
-        past_titles=db.recent_proposal_titles(days=PAST_PROPOSAL_DAYS),
+        past_proposals=db.recent_proposals(days=PAST_PROPOSAL_DAYS),
     )
     for p, match in duplicates:
         log.info("email %s: dropped duplicate of %r", p["email_id"], match)

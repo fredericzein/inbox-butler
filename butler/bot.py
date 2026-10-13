@@ -9,7 +9,8 @@ Commands in the chat (only answered for TELEGRAM_CHAT_ID):
   /help           list the commands
 
 Taps made while the listener isn't running are kept by Telegram and handled when it starts.
-Nothing is written to Todoist until you tap Add AND pick (or type) a deadline.
+Nothing is written to Todoist until you tap Add AND pick (or type) a deadline,
+or tap Update on an update proposal (that one applies straight away: the change IS the date).
 """
 
 import asyncio
@@ -42,13 +43,25 @@ def _pretty(d):
     return date.fromisoformat(d).strftime("%a %-d %b")
 
 
+def _due_or_none(d):
+    return _pretty(d) if d else "no date"
+
+
 def render_proposal(p):
     """The text of one proposal message. HTML mode, so every email field is escaped."""
     e = html.escape
-    due = f"{_pretty(p['due_date'])} (suggested)" if p.get("due_date") else "none suggested"
+    if p["action"] == "update":
+        before, changes = p["before"], p["changes"]
+        head = f"🔄 <b>Update:</b> {e(before['title'])}\n"
+        if "title" in changes:
+            head += f"✏️ Title: {e(before['title'])} → <b>{e(changes['title'])}</b>\n"
+        if "due_date" in changes:
+            head += f"📅 Due: {_due_or_none(before['due_date'])} → <b>{_pretty(changes['due_date'])}</b>\n"
+    else:
+        due = f"{_pretty(p['due_date'])} (suggested)" if p.get("due_date") else "none suggested"
+        head = f"📝 <b>{e(p['title'])}</b>\n📅 Due: {due}\n"
     return (
-        f"📝 <b>{e(p['title'])}</b>\n"
-        f"📅 Due: {due}\n"
+        head +
         f"✉️ {e(p['email_from'])}\n"
         f"      <i>{e(p['email_subject'])}</i>\n"
         f"💬 {e(p['reason'])}\n"
@@ -56,11 +69,11 @@ def render_proposal(p):
     )
 
 
-def add_skip_keyboard(pid):
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Add", callback_data=f"add:{pid}"),
-        InlineKeyboardButton("⏭ Skip", callback_data=f"skip:{pid}"),
-    ]])
+def first_keyboard(p, pid):
+    """[✅ Add] [⏭ Skip] for new tasks, [🔄 Update] [⏭ Skip] for updates."""
+    first = (InlineKeyboardButton("🔄 Update", callback_data=f"upd:{pid}") if p["action"] == "update"
+             else InlineKeyboardButton("✅ Add", callback_data=f"add:{pid}"))
+    return InlineKeyboardMarkup([[first, InlineKeyboardButton("⏭ Skip", callback_data=f"skip:{pid}")]])
 
 
 def due_choices(today, suggested=None):
@@ -95,7 +108,7 @@ async def send_digest(proposals, duplicates=(), bot=None):
     then a note listing anything dropped as a duplicate (so nothing disappears silently).
 
     Pass `bot` when already inside the running bot (/checknew); scripts leave it out.
-    Returns how many to-dos were sent.
+    Returns how many items (new tasks + updates) were sent.
     """
     if bot is None:
         load_dotenv()
@@ -110,8 +123,6 @@ def render_duplicates(duplicates):
 
 
 async def _send_digest(bot, proposals, duplicates=()):
-    # Updates to existing tasks come in Milestone 5; for now only new tasks reach the digest.
-    proposals = [p for p in proposals if p["action"] == "new"]
     chat_id = _chat_id()
     today = date.today().strftime("%a %-d %b")
     if not proposals:
@@ -121,12 +132,12 @@ async def _send_digest(bot, proposals, duplicates=()):
         await bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
         return 0
     n = len(proposals)
-    await bot.send_message(chat_id, f"📬 <b>Inbox Butler</b> · {today} · {n} to-do{'s' if n > 1 else ''}",
+    await bot.send_message(chat_id, f"📬 <b>Inbox Butler</b> · {today} · {n} item{'s' if n > 1 else ''}",
                            parse_mode=ParseMode.HTML)
     for p in proposals:
         pid = db.add_proposal(p)
         msg = await bot.send_message(chat_id, render_proposal(p), parse_mode=ParseMode.HTML,
-                                     reply_markup=add_skip_keyboard(pid),
+                                     reply_markup=first_keyboard(p, pid),
                                      disable_web_page_preview=True)
         db.set_message_id(pid, msg.message_id)
     if duplicates:
@@ -170,6 +181,25 @@ async def create_task(bot, p, due_date=None, due_string=None):
     return footer
 
 
+async def apply_update(bot, p):
+    """Apply an update proposal's changes to its Todoist task (only the listed fields)."""
+    if not db.move_status(p["id"], ["pending"], "approved"):
+        return  # double tap, or already skipped
+    try:
+        await asyncio.to_thread(
+            todoist_client.update_task, p["task_id"],
+            title=p["changes"].get("title"), due_date=p["changes"].get("due_date"),
+        )
+    except requests.HTTPError as e:
+        db.move_status(p["id"], ["approved"], "pending")
+        log.warning("proposal %s: Todoist refused the update (%s)", p["id"], e.response.status_code)
+        hint = "The task no longer exists." if e.response.status_code == 404 else "Try again in a moment."
+        await _edit(bot, p, f"⚠️ Couldn't update. {hint}", first_keyboard(p, p["id"]))
+        return
+    db.set_todoist_task_id(p["id"], p["task_id"])
+    await _edit(bot, p, "<b>Updated 🔄</b>")
+
+
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()  # stops the loading spinner on the button
@@ -183,6 +213,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if kind == "skip":
         if db.move_status(p["id"], ["pending", "awaiting_date"], "skipped"):
             await _edit(context.bot, p, "<b>Skipped ⏭</b>")
+    elif kind == "upd" and p["action"] == "update":
+        await apply_update(context.bot, p)
     elif kind == "add":
         if db.move_status(p["id"], ["pending"], "awaiting_date"):
             await _edit(context.bot, p, "<b>When is the deadline?</b>\nTap one, or type a date "

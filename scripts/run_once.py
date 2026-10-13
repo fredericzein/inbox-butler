@@ -45,7 +45,8 @@ def print_table(proposals, emails, skipped, duplicates):
             print(f"{i:>2}  {p['action']:<6}  {p['confidence']:>4.2f}  {due:<10}  "
                   f"{_cut(p['title'], 45):<45}  {_cut(p['reason'], 60)}")
             if p["action"] == "update":
-                print(f"{'':>4}↳ updates task {p['task_id']}: {p['changes']}")
+                for field, new in p["changes"].items():
+                    print(f"{'':>4}↳ {field}: {p['before'][field] or '-'} → {new}  (task {p['task_id']})")
             source = f"{_cut(p['email_from'], 35)} | {_cut(p['email_subject'], 50)}"
             print(textwrap.indent(f"from: {source}\n{p['email_link']}", " " * 4))
             print()
@@ -89,7 +90,7 @@ def main():
     sent = asyncio.run(bot.send_digest(proposals, duplicates))
     if not args.fixtures:
         pipeline.record_success(started_at, emails, proposals, skipped)
-    print(f"Sent digest with {sent} to-do(s). Now run: uv run python -m butler.bot")
+    print(f"Sent digest with {sent} item(s). Now run: uv run python -m butler.bot")
     if skipped:
         print(f"Skipped after failed extraction: {', '.join(skipped)}")
 
