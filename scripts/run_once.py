@@ -1,15 +1,17 @@
 """Run the pipeline once, right now.
 
-Usage:  uv run python scripts/run_once.py --dry-run --fixtures
+Usage:  uv run python scripts/run_once.py [--dry-run] [--fixtures]
 
---fixtures  read emails from tests/fixtures/*.json instead of Gmail
---dry-run   print the proposals as a table instead of sending them (never writes to Todoist)
+--fixtures  read emails from tests/fixtures/*.json instead of the last 24h of Gmail
+--dry-run   print the proposals as a table instead of sending them (never touches Telegram,
+            SQLite or Todoist)
 
-For now only --dry-run exists; sending the digest arrives in Milestone 3.
+Without --dry-run it sends the Telegram digest. Then run `uv run python -m butler.bot` to
+handle your taps. Nothing reaches Todoist without a tap.
 """
 
 import argparse
-import json
+import asyncio
 import logging
 import sys
 import textwrap
@@ -19,16 +21,7 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))
 
-from butler import extractor, gmail_client, todoist_client  # noqa: E402
-
-FIXTURES_DIR = PROJECT_DIR / "tests" / "fixtures"
-
-
-def load_fixtures():
-    emails = [json.loads(p.read_text()) for p in sorted(FIXTURES_DIR.glob("*.json"))]
-    if not emails:
-        sys.exit(f"No fixtures in {FIXTURES_DIR}. Run: uv run python scripts/save_fixtures.py")
-    return emails
+from butler import bot, pipeline  # noqa: E402
 
 
 def _cut(text, width):
@@ -71,20 +64,22 @@ def main():
     parser.add_argument("--fixtures", action="store_true", help="use tests/fixtures/*.json")
     args = parser.parse_args()
 
-    if not args.dry_run:
-        sys.exit("Only --dry-run is supported until Milestone 3.")
-
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
-    if args.fixtures:
-        emails = load_fixtures()
-    else:
-        emails = gmail_client.list_full(gmail_client.get_service(), max_results=15)
+    emails = pipeline.fetch_emails(use_fixtures=args.fixtures)
+    if args.fixtures and not emails:
+        sys.exit("No fixtures yet. Run: uv run python scripts/save_fixtures.py")
+    print(f"Extracting from {len(emails)} emails…")
+    proposals, skipped, _ = pipeline.find_proposals(emails)
 
-    open_tasks = todoist_client.list_open_tasks()  # read-only
-    print(f"Extracting from {len(emails)} emails ({len(open_tasks)} open Todoist tasks)…")
-    proposals, skipped = extractor.extract(emails, open_tasks)
-    print_table(proposals, emails, skipped)
+    if args.dry_run:
+        print_table(proposals, emails, skipped)
+        return
+
+    sent = asyncio.run(bot.send_digest(proposals))
+    print(f"Sent digest with {sent} to-do(s). Now run: uv run python -m butler.bot")
+    if skipped:
+        print(f"Skipped after failed extraction: {', '.join(skipped)}")
 
 
 if __name__ == "__main__":

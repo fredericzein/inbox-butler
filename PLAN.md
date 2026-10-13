@@ -59,6 +59,8 @@ on the extraction prompt in `--dry-run` until the output looks right. This is wh
 ### Step 4: Milestone 3: digest + buttons + create tasks (2 h)
 **New tasks only.** Send the digest, handle Add/Skip, ask for the deadline after every Add, then
 create the task in the Todoist Inbox with the email link. **Commit.**
+- [x] Digest sent; Add → deadline (button or typed) → exactly one Inbox task with email link; Skip works
+- [x] Bonus: bot commands /checknew (run now, last 24h), /checkexisting (list open tasks), /help
 
 ### Step 5: Milestone 4: memory & dedup (1 h)
 SQLite: processed message IDs, proposals, and the last-run timestamp ("since last run").

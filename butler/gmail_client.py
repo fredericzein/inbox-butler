@@ -155,13 +155,12 @@ def list_full(service, query=BASE_QUERY, max_results=15):
 
 
 def fetch_emails_since(service, since: datetime, max_results=100):
-    """Return Primary-inbox emails received after `since` (metadata only for now).
+    """Return Primary-inbox emails received after `since`, with bodies (see list_full).
 
     Gmail's `after:` accepts a Unix timestamp in seconds.
-    Bodies will be added in Milestone 2 when the extractor needs them.
     """
     query = f"{BASE_QUERY} after:{int(since.timestamp())}"
-    return list_recent(service, query=query, max_results=max_results)
+    return list_full(service, query=query, max_results=max_results)
 
 
 if __name__ == "__main__":

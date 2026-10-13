@@ -36,6 +36,25 @@ def list_open_tasks():
             return tasks
 
 
+def create_task(content, description="", due_date=None, due_string=None):
+    """Create a task in the Todoist Inbox and return it as a dict.
+
+    No project_id means Todoist puts it in the Inbox. Pass either `due_date` ("2026-11-01")
+    or `due_string` (free text like "next thursday", parsed by Todoist), or neither.
+    Raises requests.HTTPError if Todoist refuses (e.g. it can't understand the due_string).
+    """
+    body = {"content": content, "description": description}
+    if due_date:
+        body["due_date"] = due_date
+    elif due_string:
+        body["due_string"] = due_string
+        body["due_lang"] = "en"
+    resp = requests.post(f"{API_URL}/tasks", headers=_headers(), json=body, timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+
+# The smoke test only lists tasks: it never creates one.
 if __name__ == "__main__":
     tasks = list_open_tasks()
     print(f"{len(tasks)} open Todoist tasks:")
