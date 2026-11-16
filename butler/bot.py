@@ -1,7 +1,13 @@
 """Telegram bot: sends the digest and handles the Add / Skip / deadline buttons.
 
-Send a digest:     uv run python scripts/run_once.py            (see that file)
-Listen for taps:   uv run python -m butler.bot                  (Ctrl+C to stop)
+This is the long-running entry point (started at login by launchd, see scripts/install_launchd.sh):
+  - listens for button taps and commands
+  - runs the pipeline every day at 07:30 (America/New_York)
+  - every 30 min (and right after startup): runs it if the last successful run was >20h ago,
+    which catches up after the Mac slept through 07:30
+
+Run it by hand:    uv run python -m butler.bot                  (Ctrl+C to stop)
+Send one digest:   uv run python scripts/run_once.py            (see that file)
 
 Commands in the chat (only answered for TELEGRAM_CHAT_ID):
   /checknew       run the pipeline now on new email since the last run and send a digest
@@ -17,7 +23,8 @@ import asyncio
 import html
 import logging
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
@@ -28,7 +35,17 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
 
 from butler import db, pipeline, todoist_client
 
-log = logging.getLogger(__name__)
+# Fixed name: run with `-m`, __name__ would be "__main__" and fall outside the "butler" logs.
+log = logging.getLogger("butler.bot")
+
+TIMEZONE = ZoneInfo("America/New_York")
+DAILY_AT = time(7, 30, tzinfo=TIMEZONE)
+CATCH_UP_AFTER = timedelta(hours=20)
+CATCH_UP_CHECK_EVERY = timedelta(minutes=30)
+
+# Only one pipeline run at a time (e.g. /checknew during the morning run).
+_run_lock = asyncio.Lock()
+_last_failure_notice = None  # date we last warned about a failed run (max one warning a day)
 
 
 def _chat_id():
@@ -252,22 +269,53 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("📬 Inbox Butler\n\n" + "\n".join(lines))
 
 
+async def run_pipeline(bot, reason):
+    """Fetch → extract → dedup → send digest → remember. Used by the daily job, the
+    catch-up check and /checknew. Returns False if a run was already in progress."""
+    global _last_failure_notice
+    if _run_lock.locked():
+        return False
+    async with _run_lock:
+        log.info("pipeline run started (%s)", reason)
+        started_at = datetime.now()
+        try:
+            # Gmail, Todoist and Parley calls are slow and not async: run them in a worker
+            # thread so the bot keeps answering button taps meanwhile.
+            emails = await asyncio.to_thread(pipeline.fetch_emails)
+            proposals, skipped, duplicates = await asyncio.to_thread(pipeline.find_proposals, emails)
+            await send_digest(proposals, duplicates, bot=bot)
+            pipeline.record_success(started_at, emails, proposals, skipped)
+        except Exception:
+            log.exception("pipeline run failed (%s)", reason)
+            if _last_failure_notice != date.today():  # don't repeat the warning every 30 min
+                _last_failure_notice = date.today()
+                await bot.send_message(_chat_id(), "⚠️ Inbox Butler run failed. Details are in "
+                                                   "~/Library/Logs/inbox-butler.log. I'll keep retrying.")
+            return True
+        log.info("pipeline run done: %d emails, %d items, %d skipped",
+                 len(emails), len(proposals), len(skipped))
+        if skipped:
+            await bot.send_message(_chat_id(), f"⚠️ {len(skipped)} email(s) couldn't be processed and were skipped.")
+        return True
+
+
+async def daily_job(context: ContextTypes.DEFAULT_TYPE):
+    await run_pipeline(context.bot, "daily 07:30")
+
+
+async def catch_up_job(context: ContextTypes.DEFAULT_TYPE):
+    """Runs every 30 min: if the Mac slept through 07:30, the last run is >20h old → run now."""
+    last = db.last_successful_run()
+    if last is None or datetime.now() - last > CATCH_UP_AFTER:
+        await run_pipeline(context.bot, f"catch-up, last run {last or 'never'}")
+
+
 async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🔎 Checking new email since the last run… (about a minute)")
-    started_at = datetime.now()
-    try:
-        # Gmail, Todoist and Parley calls are slow and not async: run them in a worker thread
-        # so the bot keeps answering button taps meanwhile.
-        emails = await asyncio.to_thread(pipeline.fetch_emails)
-        proposals, skipped, duplicates = await asyncio.to_thread(pipeline.find_proposals, emails)
-    except Exception:
-        log.exception("/checknew failed")
-        await update.message.reply_text("⚠️ Something went wrong. Check the bot's terminal for the error.")
+    if _run_lock.locked():
+        await update.message.reply_text("⏳ A check is already running, the digest is on its way.")
         return
-    await send_digest(proposals, duplicates, bot=context.bot)
-    pipeline.record_success(started_at, emails, proposals, skipped)
-    if skipped:
-        await update.message.reply_text(f"⚠️ {len(skipped)} email(s) couldn't be processed and were skipped.")
+    await update.message.reply_text("🔎 Checking new email since the last run… (about a minute)")
+    await run_pipeline(context.bot, "/checknew")
 
 
 async def cmd_checkexisting(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -314,10 +362,23 @@ def build_application():
     app.add_handler(CallbackQueryHandler(on_button))
     # Only react to plain text from MY chat: anyone can find a bot and message it.
     app.add_handler(MessageHandler(filters.Chat(_chat_id()) & filters.TEXT & ~filters.COMMAND, on_text))
+
+    app.job_queue.run_daily(daily_job, time=DAILY_AT, name="daily")
+    app.job_queue.run_repeating(catch_up_job, interval=CATCH_UP_CHECK_EVERY, first=10, name="catch-up")
     return app
 
 
+def setup_logging():
+    logging.basicConfig(level=logging.WARNING,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("butler").setLevel(logging.INFO)  # our own logs: IDs/counts only, no bodies
+    # httpx logs every request URL at INFO, and Telegram URLs contain the bot token. Keep it quiet.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    print("Inbox Butler is listening for taps. Ctrl+C to stop.")
+    setup_logging()
+    log.info("Inbox Butler started: daily at %s %s, catch-up after %s",
+             DAILY_AT.strftime("%H:%M"), TIMEZONE.key, CATCH_UP_AFTER)
+    print("Inbox Butler is running. Ctrl+C to stop.", flush=True)
     build_application().run_polling()
