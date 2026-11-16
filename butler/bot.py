@@ -4,6 +4,7 @@ Send a digest:     uv run python scripts/run_once.py            (see that file)
 Listen for taps:   uv run python -m butler.bot                  (Ctrl+C to stop)
 
 Commands in the chat (only answered for TELEGRAM_CHAT_ID):
+  /morning        brief of today (tasks + calendar), then new to-dos
   /checknew       run the pipeline now on new email since the last run and send a digest
   /checkexisting  list my open Todoist tasks (read-only)
   /help           list the commands
@@ -26,7 +27,8 @@ from telegram.constants import ParseMode
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
-from butler import db, pipeline, todoist_client
+from butler import brief, db, pipeline, todoist_client
+from butler.google_auth import LoginNeeded
 
 log = logging.getLogger(__name__)
 
@@ -241,6 +243,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------- Commands ----------
 
 COMMANDS = [
+    ("morning", "Morning session: today's brief, then new to-dos"),
     ("checknew", "Check new email (since the last run) for to-dos now"),
     ("checkexisting", "List my open Todoist tasks"),
     ("help", "What can this bot do?"),
@@ -252,7 +255,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("📬 Inbox Butler\n\n" + "\n".join(lines))
 
 
-async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def run_digest(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """The v1 to-do digest: fetch → extract → dedup → send → remember. Shared by
+    /checknew and /morning."""
     await update.message.reply_text("🔎 Checking new email since the last run… (about a minute)")
     started_at = datetime.now()
     try:
@@ -260,14 +265,30 @@ async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # so the bot keeps answering button taps meanwhile.
         emails = await asyncio.to_thread(pipeline.fetch_emails)
         proposals, skipped, duplicates = await asyncio.to_thread(pipeline.find_proposals, emails)
+    except LoginNeeded as e:
+        log.warning("digest: %s", e)
+        await update.message.reply_text("⚠️ Google login needed. On the Mac, run:\n"
+                                        "uv run python -m butler.google_auth")
+        return
     except Exception:
-        log.exception("/checknew failed")
+        log.exception("digest failed")
         await update.message.reply_text("⚠️ Something went wrong. Check the bot's terminal for the error.")
         return
     await send_digest(proposals, duplicates, bot=context.bot)
     pipeline.record_success(started_at, emails, proposals, skipped)
     if skipped:
         await update.message.reply_text(f"⚠️ {len(skipped)} email(s) couldn't be processed and were skipped.")
+
+
+async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await run_digest(update, context)
+
+
+async def cmd_morning(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """The morning session. M1: the brief (read-only), then the v1 to-do digest."""
+    text = await asyncio.to_thread(brief.build_brief)
+    await update.message.reply_html(text, disable_web_page_preview=True)
+    await run_digest(update, context)
 
 
 async def cmd_checkexisting(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -309,6 +330,7 @@ def build_application():
            .post_init(_register_commands).build())
     me = filters.Chat(_chat_id())
     app.add_handler(CommandHandler(["start", "help"], cmd_help, filters=me))
+    app.add_handler(CommandHandler("morning", cmd_morning, filters=me))
     app.add_handler(CommandHandler("checknew", cmd_checknew, filters=me))
     app.add_handler(CommandHandler("checkexisting", cmd_checkexisting, filters=me))
     app.add_handler(CallbackQueryHandler(on_button))

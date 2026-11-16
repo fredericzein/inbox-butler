@@ -58,22 +58,22 @@ Gmail thread with its task, and the event on my calendar. No duplicates, no emai
 Each milestone is usable on its own. If time runs out, stop after any of them and the bot still
 works. **Commit after each one** (check `git status` first: no secret files listed).
 
-### M1: Morning brief, read-only (2 h)
+### M1: Morning brief, read-only (2 h). DONE 16 Nov
 New Google login with the extra scopes, a calendar client, and a `/morning` command that sends
 the brief. The to-do digest from v1 follows it unchanged.
-- [ ] Back up the v1 login: `cp token.json token.v1-backup.json`. Add `token*.json` to
+- [x] Back up the v1 login: `cp token.json token.v1-backup.json`. Add `token*.json` to
       `.gitignore` first, so the backup is never committed.
-- [ ] Google Cloud console: enable the **Google Calendar API** in the same project, and add the
+- [x] Google Cloud console: enable the **Google Calendar API** in the same project, and add the
       `gmail.compose` and `calendar.events` scopes to the consent screen.
-- [ ] `gmail_client.py`: SCOPES gets all three scopes. Delete `token.json` and log in again
+- [x] `gmail_client.py`: SCOPES gets all three scopes. Delete `token.json` and log in again
       (browser opens once). v1's fetch still works.
-- [ ] New `butler/calendar_client.py`: `events_on(day)` and `events_between(start, end)`
+- [x] New `butler/calendar_client.py`: `events_on(day)` and `events_between(start, end)`
       (read-only for now). Smoke test prints today's event titles and times.
-- [ ] `butler/brief.py`: builds the brief text from Todoist (due today, plus a count of overdue
+- [x] `butler/brief.py`: builds the brief text from Todoist (due today, plus a count of overdue
       tasks), Calendar (today's events, sorted) and the count of drafts waiting. HTML-escaped,
       no buttons.
-- [ ] `/morning` in `bot.py`: brief, then the v1 digest. `/checknew` keeps working as before.
-- [ ] `tests/test_no_send.py` (first version, with `pytest` as a dev dependency): fails if
+- [x] `/morning` in `bot.py`: brief, then the v1 digest. `/checknew` keeps working as before.
+- [x] `tests/test_no_send.py` (first version, with `pytest` as a dev dependency): fails if
       `send(`, `sendUpdates="all"` or event `patch`/`update`/`move` appears anywhere in `butler/`
       or `scripts/`. Moved up from M5 because the send-capable scope arrives here.
 

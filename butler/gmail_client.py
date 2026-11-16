@@ -9,43 +9,18 @@ import html
 import re
 from datetime import datetime
 from html.parser import HTMLParser
-from pathlib import Path
 
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
-# Read-only access: the butler can never send, delete or change emails.
-SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+from butler.google_auth import get_credentials
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-CREDENTIALS_FILE = PROJECT_DIR / "credentials.json"
-TOKEN_FILE = PROJECT_DIR / "token.json"
-
+# This module only READS email. Reply drafts arrive in M3; nothing here may ever send.
 BASE_QUERY = "in:inbox category:primary"
 
 
 def get_service():
-    """Return an authorised Gmail API client.
-
-    First run opens a browser for Google login and saves token.json.
-    Later runs reuse token.json and refresh it silently when it expires.
-    """
-    creds = None
-    if TOKEN_FILE.exists():
-        creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
-
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_FILE), SCOPES)
-            creds = flow.run_local_server(port=0)
-        TOKEN_FILE.write_text(creds.to_json())
-        TOKEN_FILE.chmod(0o600)  # only your user account can read it
-
-    return build("gmail", "v1", credentials=creds)
+    """Return an authorised Gmail API client (login: see butler/google_auth.py)."""
+    return build("gmail", "v1", credentials=get_credentials())
 
 
 def _header(message, name):
