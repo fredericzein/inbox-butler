@@ -8,7 +8,8 @@ I am a beginner with Claude Code. Prefer simple, readable code over clever code.
 non-obvious decisions in one or two sentences when you make them.
 
 ## How we work
-`PLAN.md` is the master checklist and holds the prompt templates. At the start of a session, check which
+`PLAN.md` is the master checklist and holds the prompt templates. v1 is done; v2 work follows
+`PLAN_V2.md` (its decisions and hard rules apply on top of this file). At the start of a session, check which
 step we're on. When a step is verified working, tick its boxes in PLAN.md.
 
 ## Decisions (already made — don't re-litigate)
