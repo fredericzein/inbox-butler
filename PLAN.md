@@ -74,11 +74,14 @@ and show the before → after change in the digest.
 - [x] Conservice fixture → correct update (due 16 Oct → 1 Nov); Skip leaves the task unchanged and the
       same update is never proposed again; Update changes only the listed field (tested on a throwaway task)
 
-### Step 7: Milestone 6: run daily (1 h)
+### Step 7: Milestone 6: run daily (1 h). DEFERRED
 JobQueue at 7:30 and catch-up on startup. A `launchd` agent keeps the bot running after login.
 Optional: `caffeinate`. Note that the bot only answers taps while your Mac is awake.
+**Deferred (16 Nov):** the code was written once (commit ffede71) and then removed, never installed.
+We'll do scheduling later, together with hosting, so the bot runs mornings without the laptop.
+Until then I start each run by hand (`/checknew` or `scripts/run_once.py`).
 
-### Step 8: Three-morning trial
+### Step 8: Three-morning trial. NOT DONE, folded into the v2 trial (PLAN_V2.md, M6)
 Keep a small log (`trial_log.md`): items proposed, real to-dos, approved, landed correctly, minutes
 to clear. That's your success evidence for the proseminar.
 

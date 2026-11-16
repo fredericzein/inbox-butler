@@ -19,9 +19,10 @@ step we're on. When a step is verified working, tick its boxes in PLAN.md.
   (timestamp stored in the DB). First run: last 24h.
 - LLM: MIT Parley API (see `docs/parley.md` for how to call it). Must return strict JSON.
 - Todoist: official Todoist API via my personal API token. New tasks go to the Inbox project.
-- Telegram: `python-telegram-bot` with long polling (no webhook) and its JobQueue for scheduling.
-- Digest: 7:30am local time, every day. If there are no to-dos, still send "Nothing today ✅".
-  On startup, if the last run was >20h ago, run immediately (catch-up after laptop sleep).
+- Telegram: `python-telegram-bot` with long polling (no webhook).
+- Digest: I start it by hand each morning (`/checknew` in Telegram or `scripts/run_once.py`).
+  If there are no to-dos, still send "Nothing today ✅".
+  Automatic 7:30 scheduling is DEFERRED until we host the app (see PLAN.md Step 7); don't add it.
 - Storage: local SQLite file (`butler.db`). Tables: processed Gmail message IDs, proposals
   (short id, type new/update, payload JSON, status pending/awaiting_date/approved/skipped), run log.
 - After tapping Add, the bot ALWAYS asks for the deadline (suggested date first, Today, Tomorrow,
