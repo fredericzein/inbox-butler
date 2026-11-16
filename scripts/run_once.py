@@ -3,19 +3,20 @@
 Usage:  uv run python scripts/run_once.py [--dry-run] [--fixtures]
 
 --fixtures  read emails from tests/fixtures/*.json instead of Gmail (new mail since the last run)
---dry-run   print the proposals as a table instead of sending them (never sends to Telegram,
-            never writes to SQLite or Todoist)
+--dry-run   print the brief, the proposals and what each section would show, instead of
+            sending (never sends to Telegram, never writes to SQLite, Todoist, Gmail or Calendar)
 
 Only a live Gmail run (no flags) records the run and marks emails as processed.
 
-Without --dry-run it sends the Telegram digest. Then run `uv run python -m butler.bot` to
+Without --dry-run it sends the morning session (brief + sections) to Telegram. Then run `uv run python -m butler.bot` to
 handle your taps. Nothing reaches Todoist without a tap.
 """
 
 import argparse
 import asyncio
 import logging
-from datetime import datetime
+import re
+from datetime import date, datetime
 import sys
 import textwrap
 from pathlib import Path
@@ -24,7 +25,7 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))
 
-from butler import bot, pipeline  # noqa: E402
+from butler import bot, brief, db, pipeline  # noqa: E402
 
 
 def _cut(text, width):
@@ -33,6 +34,7 @@ def _cut(text, width):
 
 
 def print_table(proposals, emails, skipped, duplicates):
+    subjects = {e["id"]: e.get("subject") or "" for e in emails}
     print(f"\n{len(proposals)} proposals from {len(emails)} emails\n")
     if proposals:
         header = f"{'#':>2}  {'ACTION':<6}  {'CONF':>4}  {'DUE':<10}  {'TITLE':<45}  REASON"
@@ -47,7 +49,9 @@ def print_table(proposals, emails, skipped, duplicates):
             if p["action"] == "update":
                 for field, new in p["changes"].items():
                     print(f"{'':>4}↳ {field}: {p['before'][field] or '-'} → {new}  (task {p['task_id']})")
-            source = f"{_cut(p['email_from'], 35)} | {_cut(p['email_subject'], 50)}"
+            # The subject is only printed here, in your own terminal; it's never stored or sent.
+            subject = subjects.get(p['email_id'], '')
+            source = f"{_cut(p['email_from'], 35)} | {_cut(subject, 50)}"
             print(textwrap.indent(f"from: {source}\n{p['email_link']}", " " * 4))
             print()
 
@@ -68,6 +72,26 @@ def print_table(proposals, emails, skipped, duplicates):
         print(f"\nSkipped after failed extraction ({len(skipped)}): {', '.join(skipped)}")
 
 
+def strip_html(text):
+    return re.sub(r"<[^>]+>", "", text)
+
+
+def print_sections(new_proposals):
+    """What the session would show, without changing anything (read-only look at SQLite)."""
+    today = date.today()
+    waiting = db.open_items("todo", today)  # carry-overs from earlier sessions (read-only)
+    todo = waiting + list(new_proposals)    # same order as the real session: carry-overs first
+    print(f"\nSession preview (cap {bot.CAP} per section):")
+    for i, (key, title) in enumerate(bot.SECTIONS, start=1):
+        if key in bot.COMING_SOON:
+            print(f"  {i}/3 {title}: {bot.COMING_SOON[key]}")
+            continue
+        n_carry = min(len(waiting), bot.CAP)
+        n_shown = min(len(todo), bot.CAP)
+        print(f"  {i}/3 {title}: {n_shown} shown ({n_carry} carried over, {n_shown - n_carry} new), "
+              f"{max(len(todo) - bot.CAP, 0)} wait for next time")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run the Inbox Butler pipeline once.")
     parser.add_argument("--dry-run", action="store_true", help="print instead of sending")
@@ -84,13 +108,15 @@ def main():
     proposals, skipped, duplicates = pipeline.find_proposals(emails)
 
     if args.dry_run:
+        print("\n" + strip_html(brief.build_brief()))
         print_table(proposals, emails, skipped, duplicates)
+        print_sections(proposals)
         return
 
-    sent = asyncio.run(bot.send_digest(proposals, duplicates))
+    asyncio.run(bot.send_session(proposals, duplicates, with_brief=True))
     if not args.fixtures:
         pipeline.record_success(started_at, emails, proposals, skipped)
-    print(f"Sent digest with {sent} item(s). Now run: uv run python -m butler.bot")
+    print(f"Sent the session ({len(proposals)} new item(s)). To handle taps: uv run python -m butler.bot")
     if skipped:
         print(f"Skipped after failed extraction: {', '.join(skipped)}")
 

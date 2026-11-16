@@ -1,11 +1,11 @@
-"""Telegram bot: sends the digest and handles the Add / Skip / deadline buttons.
+"""Telegram bot: the morning session (brief → to-dos → replies → calendar) and its buttons.
 
-Send a digest:     uv run python scripts/run_once.py            (see that file)
+Send a session:    uv run python scripts/run_once.py            (see that file)
 Listen for taps:   uv run python -m butler.bot                  (Ctrl+C to stop)
 
 Commands in the chat (only answered for TELEGRAM_CHAT_ID):
-  /morning        brief of today (tasks + calendar), then new to-dos
-  /checknew       run the pipeline now on new email since the last run and send a digest
+  /morning        brief of today (tasks + calendar), then the sections, each with [Next ▶]
+  /checknew       the same session without the brief
   /checkexisting  list my open Todoist tasks (read-only)
   /help           list the commands
 
@@ -24,13 +24,18 @@ import requests
 from dotenv import load_dotenv
 from telegram import Bot, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
+from telegram.error import TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
 from butler import brief, db, pipeline, todoist_client
+from butler.extractor import sender_name
 from butler.google_auth import LoginNeeded
 
 log = logging.getLogger(__name__)
+
+# Only one session can be starting at a time (e.g. /checknew tapped during /morning).
+_session_lock = asyncio.Lock()
 
 
 def _chat_id():
@@ -50,22 +55,27 @@ def _due_or_none(d):
 
 
 def render_proposal(p):
-    """The text of one proposal message. HTML mode, so every email field is escaped."""
+    """The text of one proposal message. HTML mode, so every email field is escaped.
+
+    Privacy: only the sender's name, the title and the one-line reason. Never the subject or body.
+    """
     e = html.escape
+    head = ""
+    if p.get("created_at") and db.is_carry_over(p, date.today()):
+        head = f"↩︎ <i>from {_pretty(p['created_at'][:10])}</i>\n"
     if p["action"] == "update":
         before, changes = p["before"], p["changes"]
-        head = f"🔄 <b>Update:</b> {e(before['title'])}\n"
+        head += f"🔄 <b>Update:</b> {e(before['title'])}\n"
         if "title" in changes:
             head += f"✏️ Title: {e(before['title'])} → <b>{e(changes['title'])}</b>\n"
         if "due_date" in changes:
             head += f"📅 Due: {_due_or_none(before['due_date'])} → <b>{_pretty(changes['due_date'])}</b>\n"
     else:
         due = f"{_pretty(p['due_date'])} (suggested)" if p.get("due_date") else "none suggested"
-        head = f"📝 <b>{e(p['title'])}</b>\n📅 Due: {due}\n"
+        head += f"📝 <b>{e(p['title'])}</b>\n📅 Due: {due}\n"
     return (
         head +
-        f"✉️ {e(p['email_from'])}\n"
-        f"      <i>{e(p['email_subject'])}</i>\n"
+        f"✉️ {e(sender_name(p['email_from']))}\n"  # old v1 rows still hold "Name <address>"
         f"💬 {e(p['reason'])}\n"
         f'🔗 <a href="{e(p["email_link"])}">Open email</a>'
     )
@@ -103,48 +113,123 @@ def date_keyboard(p):
     return InlineKeyboardMarkup(rows)
 
 
-# ---------- Sending the digest ----------
-
-async def send_digest(proposals, duplicates=(), bot=None):
-    """Save each proposal in SQLite and send: one header + one message per proposal,
-    then a note listing anything dropped as a duplicate (so nothing disappears silently).
-
-    Pass `bot` when already inside the running bot (/checknew); scripts leave it out.
-    Returns how many items (new tasks + updates) were sent.
-    """
-    if bot is None:
-        load_dotenv()
-        async with Bot(os.environ["TELEGRAM_BOT_TOKEN"]) as bot:
-            return await _send_digest(bot, proposals, duplicates)
-    return await _send_digest(bot, proposals, duplicates)
-
-
 def render_duplicates(duplicates):
     lines = [f"• <i>{html.escape(p['title'])}</i> ≈ {html.escape(match)}" for p, match in duplicates]
     return "🔁 <b>Skipped as duplicate</b> (already a task or proposed recently):\n" + "\n".join(lines)
 
 
-async def _send_digest(bot, proposals, duplicates=()):
-    chat_id = _chat_id()
-    today = date.today().strftime("%a %-d %b")
-    if not proposals:
-        text = f"📬 <b>Inbox Butler</b> · {today}\nNothing today ✅"
-        if duplicates:
-            text += "\n\n" + render_duplicates(duplicates)
-        await bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
-        return 0
-    n = len(proposals)
-    await bot.send_message(chat_id, f"📬 <b>Inbox Butler</b> · {today} · {n} item{'s' if n > 1 else ''}",
-                           parse_mode=ParseMode.HTML)
+# ---------- The morning session: brief → to-dos → replies → calendar ----------
+
+# The sections in session order: (key stored in the database, title shown in Telegram).
+SECTIONS = [("todo", "📝 To-dos"), ("reply", "✉️ Replies"), ("event", "📅 Calendar")]
+CAP = 5  # max items shown per section per session; the rest wait for the next session
+COMING_SOON = {"reply": "coming in M3", "event": "coming in M4"}  # removed as they get built
+SECTION_KEYS = [key for key, _ in SECTIONS]
+
+
+async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
+    """Start a session: (brief), save the new proposals, then show sections in order.
+
+    Pass `bot` when already inside the running bot; scripts leave it out.
+    """
+    if bot is None:
+        load_dotenv()
+        async with Bot(os.environ["TELEGRAM_BOT_TOKEN"]) as bot:
+            return await send_session(proposals, duplicates, bot, with_brief)
+
+    today = date.today()
+    if with_brief:
+        await send_brief(bot)
+    expired, reset = db.tidy_open_items(today)
+    if expired or reset:
+        log.info("session: %d item(s) expired, %d date question(s) reset", expired, reset)
     for p in proposals:
-        pid = db.add_proposal(p)
+        db.add_proposal(p, section="todo")  # all saved; the cap only limits what's SHOWN
+    session_id = db.create_session(today, SECTION_KEYS[0])
+    await show_sections_from(bot, session_id, 0, duplicates)
+
+
+async def send_brief(bot):
+    text = await asyncio.to_thread(brief.build_brief)
+    await bot.send_message(_chat_id(), text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+
+
+async def show_sections_from(bot, session_id, index, duplicates=()):
+    """Send sections from `index` on. Stops at the first one that shows items (it ends with
+    [Next ▶] and waits for me); empty sections move on by themselves."""
+    while index < len(SECTIONS):
+        if await send_section(bot, session_id, index, duplicates):
+            return
+        db.move_session(session_id, SECTION_KEYS[index], _after(SECTION_KEYS[index]))
+        index += 1
+    await bot.send_message(_chat_id(), "✅ <b>That's all for today.</b>", parse_mode=ParseMode.HTML)
+
+
+def _after(key):
+    """The section after `key`, or 'done' after the last one."""
+    i = SECTION_KEYS.index(key)
+    return SECTION_KEYS[i + 1] if i + 1 < len(SECTION_KEYS) else "done"
+
+
+async def send_section(bot, session_id, index, duplicates=()):
+    """Send one section. Returns True if it shows items (and so waits for [Next ▶])."""
+    key, title = SECTIONS[index]
+    chat_id, today = _chat_id(), date.today()
+    header = f"<b>{index + 1}/{len(SECTIONS)} {title}</b>"
+    dup_note = ("\n\n" + render_duplicates(duplicates)) if duplicates and key == "todo" else ""
+
+    if key in COMING_SOON:
+        await bot.send_message(chat_id, f"{header} · <i>{COMING_SOON[key]}</i>", parse_mode=ParseMode.HTML)
+        return False
+
+    items = db.open_items(key, today)
+    shown, waiting = items[:CAP], len(items) - CAP
+    if not shown:
+        await bot.send_message(chat_id, f"{header} · nothing new ✅{dup_note}", parse_mode=ParseMode.HTML)
+        return False
+
+    more = f" · {waiting} more next time" if waiting > 0 else ""
+    await bot.send_message(chat_id, f"{header} · {len(shown)}{more}", parse_mode=ParseMode.HTML)
+    for p in shown:
+        await _retire_old_message(bot, p)
         msg = await bot.send_message(chat_id, render_proposal(p), parse_mode=ParseMode.HTML,
-                                     reply_markup=first_keyboard(p, pid),
+                                     reply_markup=first_keyboard(p, p["id"]),
                                      disable_web_page_preview=True)
-        db.set_message_id(pid, msg.message_id)
-    if duplicates:
-        await bot.send_message(chat_id, render_duplicates(duplicates), parse_mode=ParseMode.HTML)
-    return n
+        db.mark_shown(p["id"], msg.message_id, today)
+    if dup_note:
+        await bot.send_message(chat_id, dup_note.strip(), parse_mode=ParseMode.HTML)
+
+    following = _after(key)
+    label = "Finish ✅" if following == "done" else f"Next ▶ {dict(SECTIONS)[following]}"
+    await bot.send_message(
+        chat_id, "Done here? Anything you don't tap comes back next time.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+            label, callback_data=f"next:{session_id}:{key}")]]),
+    )
+    return True
+
+
+async def _retire_old_message(bot, p):
+    """An item shown before gets a new message today: take the buttons off the old one,
+    so only one message per item can be tapped."""
+    if not p.get("message_id"):
+        return
+    try:
+        await bot.edit_message_text(
+            chat_id=_chat_id(), message_id=p["message_id"],
+            text=f"{render_proposal(p)}\n\n<i>↩︎ Moved to a newer session</i>",
+            parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+        )
+    except TelegramError as e:  # e.g. I deleted the old message: nothing to retire
+        log.info("proposal %s: old message not edited (%s)", p["id"], e)
+
+
+async def on_next(query, bot, session_id, from_key):
+    """[Next ▶] tapped: move the session on (only once) and send the following sections."""
+    if from_key not in SECTION_KEYS or not db.move_session(session_id, from_key, _after(from_key)):
+        return  # double tap, or a button from an older point in the session
+    await query.edit_message_text(f"✔️ {dict(SECTIONS)[from_key]} done")
+    await show_sections_from(bot, session_id, SECTION_KEYS.index(from_key) + 1)
 
 
 # ---------- Handling taps and typed dates ----------
@@ -207,8 +292,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()  # stops the loading spinner on the button
     if update.effective_chat.id != _chat_id():
         return
-    kind, pid, *rest = query.data.split(":")
-    p = db.get_proposal(int(pid))
+    kind, first, *rest = query.data.split(":")
+    if kind == "next":  # next:<session_id>:<section>
+        if rest:
+            await on_next(query, context.bot, int(first), rest[0])
+        return
+    p = db.get_proposal(int(first))
     if p is None:
         return
 
@@ -243,8 +332,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------- Commands ----------
 
 COMMANDS = [
-    ("morning", "Morning session: today's brief, then new to-dos"),
-    ("checknew", "Check new email (since the last run) for to-dos now"),
+    ("morning", "Morning session: brief, then to-dos, replies, calendar"),
+    ("checknew", "Same session without the brief (check new email now)"),
     ("checkexisting", "List my open Todoist tasks"),
     ("help", "What can this bot do?"),
 ]
@@ -255,40 +344,51 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("📬 Inbox Butler\n\n" + "\n".join(lines))
 
 
-async def run_digest(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """The v1 to-do digest: fetch → extract → dedup → send → remember. Shared by
-    /checknew and /morning."""
-    await update.message.reply_text("🔎 Checking new email since the last run… (about a minute)")
-    started_at = datetime.now()
-    try:
-        # Gmail, Todoist and Parley calls are slow and not async: run them in a worker thread
-        # so the bot keeps answering button taps meanwhile.
-        emails = await asyncio.to_thread(pipeline.fetch_emails)
-        proposals, skipped, duplicates = await asyncio.to_thread(pipeline.find_proposals, emails)
-    except LoginNeeded as e:
-        log.warning("digest: %s", e)
-        await update.message.reply_text("⚠️ Google login needed. On the Mac, run:\n"
-                                        "uv run python -m butler.google_auth")
-        return
-    except Exception:
-        log.exception("digest failed")
-        await update.message.reply_text("⚠️ Something went wrong. Check the bot's terminal for the error.")
-        return
-    await send_digest(proposals, duplicates, bot=context.bot)
-    pipeline.record_success(started_at, emails, proposals, skipped)
-    if skipped:
-        await update.message.reply_text(f"⚠️ {len(skipped)} email(s) couldn't be processed and were skipped.")
+async def run_session(update: Update, context: ContextTypes.DEFAULT_TYPE, with_brief):
+    """fetch → extract → dedup → session → remember. Shared by /morning and /checknew.
 
-
-async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await run_digest(update, context)
+    If reading new email fails, the session still runs with the items carried over,
+    but the run isn't recorded, so the next session looks at those emails again.
+    """
+    if _session_lock.locked():
+        await update.message.reply_text("⏳ A session is already starting, it's on its way.")
+        return
+    async with _session_lock:
+        if with_brief:
+            await send_brief(context.bot)
+        await update.message.reply_text("🔎 Checking new email since the last run… (about a minute)")
+        started_at = datetime.now()
+        try:
+            # Gmail, Todoist and Parley calls are slow and not async: run them in a worker
+            # thread so the bot keeps answering button taps meanwhile.
+            emails = await asyncio.to_thread(pipeline.fetch_emails)
+            proposals, skipped, duplicates = await asyncio.to_thread(pipeline.find_proposals, emails)
+        except LoginNeeded as e:
+            log.warning("session: %s", e)
+            await update.message.reply_text("⚠️ Google login needed. On the Mac, run:\n"
+                                            "uv run python -m butler.google_auth\n"
+                                            "Showing earlier items only.")
+            emails = None
+        except Exception:
+            log.exception("session: reading new email failed")
+            await update.message.reply_text("⚠️ Couldn't check new email (see the bot's terminal). "
+                                            "Showing earlier items only.")
+            emails = None
+        if emails is None:
+            await send_session([], bot=context.bot)
+            return
+        await send_session(proposals, duplicates, bot=context.bot)
+        pipeline.record_success(started_at, emails, proposals, skipped)
+        if skipped:
+            await update.message.reply_text(f"⚠️ {len(skipped)} email(s) couldn't be processed and were skipped.")
 
 
 async def cmd_morning(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """The morning session. M1: the brief (read-only), then the v1 to-do digest."""
-    text = await asyncio.to_thread(brief.build_brief)
-    await update.message.reply_html(text, disable_web_page_preview=True)
-    await run_digest(update, context)
+    await run_session(update, context, with_brief=True)
+
+
+async def cmd_checknew(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await run_session(update, context, with_brief=False)
 
 
 async def cmd_checkexisting(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -327,7 +427,11 @@ async def _register_commands(app):
 def build_application():
     load_dotenv()
     app = (Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"])
-           .post_init(_register_commands).build())
+           .post_init(_register_commands)
+           # Handle updates side by side, so button taps keep working while /morning is
+           # still reading email (about a minute). Double taps stay safe: every status
+           # change is one conditional UPDATE (see db.move_status).
+           .concurrent_updates(True).build())
     me = filters.Chat(_chat_id())
     app.add_handler(CommandHandler(["start", "help"], cmd_help, filters=me))
     app.add_handler(CommandHandler("morning", cmd_morning, filters=me))

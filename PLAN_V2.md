@@ -81,19 +81,19 @@ the brief. The to-do digest from v1 follows it unchanged.
 `uv run python -m butler.brief` prints the brief. `/morning` in Telegram sends the brief and
 then the usual to-do digest. `uv run pytest` passes.
 
-### M2: Sectioned flow with to-dos (2 h)
+### M2: Sectioned flow with to-dos (2 h). DONE 16 Nov (carry-over tested in pytest; first live check next morning)
 Put v1 inside the new structure: session, sections, cap of 5, [Next ▶], carry-over and privacy.
-- [ ] DB migration (`ALTER TABLE`, existing rows kept): `proposals` gets `section`
+- [x] DB migration (`ALTER TABLE`, existing rows kept): `proposals` gets `section`
       (`todo`/`reply`/`event`, default `todo`) and `shown_on` (date last shown). New status
       `expired`. New table `sessions` (date, current section, Telegram message IDs).
-- [ ] Session flow in `bot.py`: brief → "1/3 📝 To-dos (n)" → items (max 5) → [Next ▶] →
+- [x] Session flow in `bot.py`: brief → "1/3 📝 To-dos (n)" → items (max 5) → [Next ▶] →
       "2/3 ✉️ Replies" → … For now the replies and calendar sections just say "coming soon".
-- [ ] Carry-over: pending/awaiting_date items from earlier sessions are shown first with
+- [x] Carry-over: pending/awaiting_date items from earlier sessions are shown first with
       "↩︎ from Mon"; items older than 3 days → `expired`.
-- [ ] Privacy: to-do messages show sender name + title + one-line reason; the email subject is
+- [x] Privacy: to-do messages show sender name + title + one-line reason; the email subject is
       removed from Telegram and no longer stored in new proposals.
-- [ ] One session at a time: `/morning` while one is running replies "already running".
-- [ ] `run_once.py --dry-run` prints the brief and the sections in order.
+- [x] One session at a time: `/morning` while one is running replies "already running".
+- [x] `run_once.py --dry-run` prints the brief and the sections in order.
 
 **DONE WHEN:** `/morning` gives brief → to-dos (max 5, with [Next ▶]) → replies → calendar.
 Add → deadline, Update and Skip still work exactly as in v1. An item I don't tap comes back the

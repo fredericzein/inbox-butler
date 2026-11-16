@@ -2,6 +2,11 @@
 
 Proposal status flow:  pending → awaiting_date → approved
                         pending / awaiting_date → skipped
+                        pending / awaiting_date → expired   (not answered within 3 days)
+
+Each proposal belongs to a section: todo (v1), reply (M3) or event (M4).
+Privacy: we store IDs, the proposal (title, one-line reason, sender name, dates) and my
+decisions. Never email subjects, bodies or draft text.
 
 Smoke test:  uv run python -m butler.db   (prints proposal counts, processed emails, last run)
 """
@@ -24,6 +29,16 @@ CREATE TABLE IF NOT EXISTS proposals (
     todoist_task_id TEXT,
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
+    -- section and shown_on are added by _migrate() below, so old databases get them too
+);
+
+-- One row per morning session (/morning or /checknew). `section` is where it stands now:
+-- todo → reply → event → done. [Next ▶] moves it on with one conditional UPDATE.
+CREATE TABLE IF NOT EXISTS sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    day        TEXT NOT NULL,
+    section    TEXT NOT NULL,
+    created_at TEXT NOT NULL
 );
 
 -- Gmail message IDs we've already sent to the extractor: never processed twice.
@@ -52,37 +67,114 @@ def connect():
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row  # rows behave like dicts: row["title"]
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn):
+    """Bring a v1 database up to v2. Safe to run every time: it only does what's missing.
+
+    - adds proposals.section (old rows are all to-dos) and proposals.shown_on
+    - removes email subjects that v1 stored in payloads (v2 privacy rule)
+    """
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(proposals)")}
+    if "section" not in columns:
+        conn.execute("ALTER TABLE proposals ADD COLUMN section TEXT NOT NULL DEFAULT 'todo'")
+    if "shown_on" not in columns:
+        conn.execute("ALTER TABLE proposals ADD COLUMN shown_on TEXT")  # day last shown in Telegram
+    for row in conn.execute("SELECT id, payload FROM proposals WHERE payload LIKE '%\"email_subject\"%'").fetchall():
+        p = json.loads(row["payload"])
+        p.pop("email_subject", None)
+        conn.execute("UPDATE proposals SET payload = ? WHERE id = ?", (json.dumps(p), row["id"]))
+    conn.commit()
 
 
 def _to_dict(row):
     if row is None:
         return None
     p = json.loads(row["payload"])
-    p.update({k: row[k] for k in ("id", "status", "message_id", "todoist_task_id")})
+    p.update({k: row[k] for k in ("id", "status", "message_id", "todoist_task_id",
+                                  "section", "shown_on", "created_at")})
     return p
 
 
-def add_proposal(proposal):
-    """Store a proposal as pending and return its short id."""
+def add_proposal(proposal, section="todo"):
+    """Store a proposal as pending (not shown yet) and return its short id."""
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO proposals (action, email_id, payload, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (proposal["action"], proposal["email_id"], json.dumps(proposal), _now(), _now()),
+            "INSERT INTO proposals (action, email_id, payload, section, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (proposal["action"], proposal["email_id"], json.dumps(proposal), section, _now(), _now()),
         )
         return cur.lastrowid
+
+
+def mark_shown(proposal_id, message_id, day):
+    """Remember which Telegram message shows this proposal now, and on which day."""
+    with connect() as conn:
+        conn.execute("UPDATE proposals SET message_id = ?, shown_on = ? WHERE id = ?",
+                     (message_id, day.isoformat(), proposal_id))
+
+
+# ---------- Morning sessions: carry-over, expiry, the cap of 5 ----------
+
+def tidy_open_items(today, keep_days=3):
+    """Run at the start of each session. Returns (n_expired, n_reset).
+
+    - pending / awaiting_date items created more than `keep_days` days ago → expired
+    - awaiting_date items from earlier days → back to pending (their date picker is gone,
+      and a typed date must only ever go to something I tapped Add on today)
+    """
+    cutoff = (today - timedelta(days=keep_days)).isoformat()
+    with connect() as conn:
+        expired = conn.execute(
+            "UPDATE proposals SET status = 'expired', updated_at = ? "
+            "WHERE status IN ('pending', 'awaiting_date') AND substr(created_at, 1, 10) < ?",
+            (_now(), cutoff),
+        ).rowcount
+        reset = conn.execute(
+            "UPDATE proposals SET status = 'pending', updated_at = ? "
+            "WHERE status = 'awaiting_date' AND substr(updated_at, 1, 10) < ?",
+            (_now(), today.isoformat()),
+        ).rowcount
+    return expired, reset
+
+
+def open_items(section, today):
+    """All pending items of a section in the order they should be shown:
+    carry-overs from earlier days first, then the most confident, then oldest first."""
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM proposals WHERE section = ? AND status = 'pending'",
+                            (section,)).fetchall()
+    items = [_to_dict(r) for r in rows]
+    items.sort(key=lambda p: (not is_carry_over(p, today), -p.get("confidence", 0), p["id"]))
+    return items
+
+
+def is_carry_over(p, today):
+    """True if this item was created before today (so it's coming back from an earlier day)."""
+    return p["created_at"][:10] < today.isoformat()
+
+
+def create_session(day, first_section):
+    with connect() as conn:
+        return conn.execute("INSERT INTO sessions (day, section, created_at) VALUES (?, ?, ?)",
+                            (day.isoformat(), first_section, _now())).lastrowid
+
+
+def move_session(session_id, from_section, to_section):
+    """Move a session to the next section, only if it's still at `from_section`.
+    Same idea as move_status: a double tap on [Next ▶] only works once."""
+    with connect() as conn:
+        cur = conn.execute("UPDATE sessions SET section = ? WHERE id = ? AND section = ?",
+                           (to_section, session_id, from_section))
+        return cur.rowcount == 1
 
 
 def get_proposal(proposal_id):
     with connect() as conn:
         row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
     return _to_dict(row)
-
-
-def set_message_id(proposal_id, message_id):
-    with connect() as conn:
-        conn.execute("UPDATE proposals SET message_id = ? WHERE id = ?", (message_id, proposal_id))
 
 
 def set_todoist_task_id(proposal_id, task_id):

@@ -9,6 +9,7 @@ import logging
 import os
 import re
 from datetime import date
+from email.utils import parseaddr
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -94,6 +95,12 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Emails from these senders never become proposals, so we don't even send them to Parley.
 # Todoist's own reminder/digest emails describe tasks that already live (or lived) in Todoist.
 IGNORED_SENDER_DOMAINS = ("todoist.com",)
+
+
+def sender_name(from_header):
+    """'Ana Pérez <ana@x.org>' -> 'Ana Pérez'; a bare 'ana@x.org' stays as it is."""
+    name, address = parseaddr(from_header)
+    return name.strip('" ') or address or from_header
 
 
 class ExtractionError(Exception):
@@ -204,8 +211,8 @@ def validate(raw_text, email, tasks_by_id):
             "reason": (item.get("reason") or "").strip(),
             "confidence": confidence,
             "email_link": f"https://mail.google.com/mail/u/0/#all/{email['thread_id']}",
-            "email_from": email.get("from", ""),
-            "email_subject": email.get("subject", ""),
+            # Sender's NAME only (no address, no subject): that's all Telegram may show.
+            "email_from": sender_name(email.get("from", "")),
         })
     return proposals
 
