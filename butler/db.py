@@ -2,7 +2,8 @@
 
 Proposal status flow:  pending → awaiting_date → approved
                         pending / awaiting_date → skipped
-                        pending / awaiting_date → expired   (not answered within 3 days)
+                        pending / awaiting_date → expired   (not answered within 3 days,
+                                                             or a newer email replaced a reply)
 
 Each proposal belongs to a section: todo (v1), reply (M3) or event (M4).
 Privacy: we store IDs, the proposal (title, one-line reason, sender name, dates) and my
@@ -17,6 +18,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 DB_FILE = Path(__file__).resolve().parent.parent / "butler.db"
+
+# Which section each kind of proposal belongs to.
+SECTION_OF_ACTION = {"new": "todo", "update": "todo", "reply": "reply", "event": "event"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS proposals (
@@ -154,6 +158,19 @@ def open_items(section, today):
 def is_carry_over(p, today):
     """True if this item was created before today (so it's coming back from an earlier day)."""
     return p["created_at"][:10] < today.isoformat()
+
+
+def supersede_replies(thread_id):
+    """A newer email arrived in this thread: older open reply cards for it expire.
+    Returns those proposals (so the bot can take the buttons off their messages)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM proposals WHERE section = 'reply' AND status = 'pending' "
+            "AND json_extract(payload, '$.thread_id') = ?", (thread_id,)).fetchall()
+        conn.execute(
+            "UPDATE proposals SET status = 'expired', updated_at = ? WHERE section = 'reply' "
+            "AND status = 'pending' AND json_extract(payload, '$.thread_id') = ?", (_now(), thread_id))
+    return [_to_dict(r) for r in rows]
 
 
 def create_session(day, first_section):

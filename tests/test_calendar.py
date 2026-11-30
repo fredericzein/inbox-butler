@@ -109,7 +109,8 @@ def test_other_proposals_pass_through_untouched():
 
 def test_same_event_is_never_proposed_twice():
     past = [proposal()]
-    kept, dropped = dedup.remove_duplicates([proposal(), proposal(date="2026-12-10")], [], past)
+    later = dict(proposal(date="2026-12-10"), email_id="e2")
+    kept, dropped = dedup.remove_duplicates([proposal(), later], [], past)
     assert [p["date"] for p in kept] == ["2026-12-10"] and len(dropped) == 1
 
 

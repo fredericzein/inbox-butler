@@ -93,10 +93,12 @@ def test_validate_keeps_one_reply_and_drops_blocked_ones():
     assert extractor.validate(json.dumps(data), _email(list_unsubscribe=True), {}) == []
 
 
-def test_dedup_lets_replies_through():
-    r = {"action": "reply", "title": "Reply to Dana", "task_id": None, "changes": {}}
-    kept, dropped = dedup.remove_duplicates([r, dict(r, title="Reply to Sam")], [], [])
-    assert len(kept) == 2 and not dropped
+def test_dedup_one_reply_per_thread():
+    r = {"action": "reply", "title": "Reply to Dana", "email_id": "e1", "thread_id": "t1"}
+    other_thread = dict(r, title="Reply to Sam", email_id="e2", thread_id="t2")
+    same_thread_older = dict(r, email_id="e0")
+    kept, dropped = dedup.remove_duplicates([r, other_thread, same_thread_older], [], [])
+    assert [k["email_id"] for k in kept] == ["e1", "e2"] and len(dropped) == 1
 
 
 # ---------- The Approve flow in the bot ----------
@@ -169,7 +171,7 @@ class RecordingGmail:
         self.last_kwargs = kw if name in ("create", "get") else getattr(self, "last_kwargs", {})
         return self
 
-    def execute(self):
+    def execute(self, **kwargs):
         if self.calls[-2:] == ["threads", "get"]:
             return {"messages": self.thread}
         if self.calls[-2:] == ["drafts", "create"]:
@@ -197,3 +199,70 @@ def test_draft_reply_only_creates_a_draft_in_the_thread(monkeypatch):
 
 def test_gmail_client_has_no_send_function():
     assert not [name for name in dir(gmail_client) if "send" in name.lower()]
+
+
+# ---------- Fetching: every page is read, mailing lists skip the thread check ----------
+
+class PagedGmail:
+    """Fake Gmail with 7 matching emails, served 3 per page."""
+
+    def __init__(self):
+        self.thread_checks, self.retries = 0, set()
+        self._next = None
+
+    def users(self):
+        return self
+
+    def messages(self):
+        return self
+
+    def threads(self):
+        self.thread_checks += 1
+        return self
+
+    def getProfile(self, **kw):
+        self._next = {"emailAddress": "me@example.com"}
+        return self
+
+    def list(self, pageToken=None, **kw):
+        start = int(pageToken or 0)
+        page = [{"id": f"m{i}"} for i in range(start, min(start + 3, 7))]
+        self._next = {"messages": page, **({"nextPageToken": str(start + 3)} if start + 3 < 7 else {})}
+        return self
+
+    def get(self, id=None, **kw):
+        if "format" in kw and kw["format"] == "minimal":
+            self._next = {"messages": [{"labelIds": ["INBOX"]}]}
+        else:
+            headers = [{"name": "From", "value": "A <a@example.com>"}]
+            if id in ("m0", "m1"):  # two newsletters
+                headers.append({"name": "List-Unsubscribe", "value": "<mailto:x@example.com>"})
+            self._next = {"id": id, "threadId": "t" + id, "headers": headers,
+                          "payload": {"headers": headers}}
+        return self
+
+    def execute(self, num_retries=0):
+        self.retries.add(num_retries)
+        return self._next
+
+
+def test_fetch_reads_every_page_and_retries():
+    fake = PagedGmail()
+    monkey_reset = gmail_client._my_address
+    gmail_client._my_address = None
+    try:
+        emails = gmail_client.list_full(fake, query="q", max_results=300)
+    finally:
+        gmail_client._my_address = monkey_reset
+    assert [e["id"] for e in emails] == [f"m{i}" for i in range(7)]  # nothing skipped
+    assert fake.thread_checks == 5  # the 2 newsletters skip the "already answered?" check
+    assert fake.retries == {gmail_client.RETRIES}  # every read request retries on rate limits
+
+
+def test_fetch_stops_at_the_limit():
+    gmail_client._my_address = "me@example.com"
+    try:
+        emails = gmail_client.list_full(PagedGmail(), query="q", max_results=4)
+    finally:
+        gmail_client._my_address = None
+    assert len(emails) == 4

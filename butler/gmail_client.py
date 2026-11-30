@@ -5,6 +5,7 @@ Smoke test:  uv run python -m butler.gmail_client
 """
 
 import base64
+import logging
 import html
 import re
 from datetime import datetime
@@ -16,6 +17,12 @@ from butler.google_auth import get_credentials
 
 # This module only READS email. Reply drafts arrive in M3; nothing here may ever send.
 BASE_QUERY = "in:inbox category:primary"
+
+# Read requests are retried up to 5 times, with growing pauses, when Google answers "too many
+# requests" (rate limit) or has a hiccup. Drafts are NOT retried: a retry could create two.
+RETRIES = 5
+
+log = logging.getLogger(__name__)
 
 
 def get_service():
@@ -108,16 +115,33 @@ def _body_text(payload, max_chars=3000):
     return text[:max_chars]
 
 
+def _message_ids(service, query, limit):
+    """IDs of the newest emails matching `query`, following Gmail's pages, at most `limit`.
+    Returns (ids, more): `more` is True if there were even more than `limit`."""
+    ids, page = [], None
+    while True:
+        resp = service.users().messages().list(
+            userId="me", q=query, maxResults=min(limit, 500), pageToken=page,
+        ).execute(num_retries=RETRIES)
+        ids += [ref["id"] for ref in resp.get("messages", [])]
+        page = resp.get("nextPageToken")
+        if len(ids) >= limit or not page:
+            return ids[:limit], bool(page) or len(ids) > limit
+
+
 def list_full(service, query=BASE_QUERY, max_results=15):
     """Like list_recent, but also returns the snippet and the body (trimmed to 3000 chars).
 
     Bodies stay in memory / local files only: never print or log them.
     """
-    resp = service.users().messages().list(userId="me", q=query, maxResults=max_results).execute()
+    ids, more = _message_ids(service, query, max_results)
+    if more:
+        log.warning("more than %d emails match; only the newest %d are processed", max_results, max_results)
     me = my_address(service)
     emails = []
-    for ref in resp.get("messages", []):
-        msg = service.users().messages().get(userId="me", id=ref["id"], format="full").execute()
+    for message_id in ids:
+        msg = service.users().messages().get(userId="me", id=message_id, format="full").execute(num_retries=RETRIES)
+        mailing_list = bool(_header(msg, "List-Unsubscribe"))
         emails.append({
             "id": msg["id"],
             "thread_id": msg["threadId"],
@@ -127,9 +151,11 @@ def list_full(service, query=BASE_QUERY, max_results=15):
             "snippet": html.unescape(msg.get("snippet", "")),
             "body": _body_text(msg["payload"]),
             # Signals for the replies section (M3), worked out in code, not by the LLM:
-            "list_unsubscribe": bool(_header(msg, "List-Unsubscribe")),  # mailing list
+            "list_unsubscribe": mailing_list,
             "addressed": _addressed(msg, me),                  # "to", "cc" or "other"
-            "answered": thread_answered(service, msg["threadId"]),  # newest message is mine
+            # Newest message in the thread is mine? Mailing lists never get a reply anyway,
+            # so we skip this extra request for them (it counts double in Google's quota).
+            "answered": False if mailing_list else thread_answered(service, msg["threadId"]),
         })
     return emails
 
@@ -143,7 +169,7 @@ def my_address(service):
     """The Gmail address we're logged in as (asked once, then remembered)."""
     global _my_address
     if _my_address is None:
-        _my_address = service.users().getProfile(userId="me").execute()["emailAddress"].lower()
+        _my_address = service.users().getProfile(userId="me").execute(num_retries=RETRIES)["emailAddress"].lower()
     return _my_address
 
 
@@ -158,7 +184,7 @@ def _addressed(msg, me):
 
 def thread_answered(service, thread_id):
     """True if the newest message in the thread is one I sent (so it's already answered)."""
-    thread = service.users().threads().get(userId="me", id=thread_id, format="minimal").execute()
+    thread = service.users().threads().get(userId="me", id=thread_id, format="minimal").execute(num_retries=RETRIES)
     newest = thread["messages"][-1]  # Gmail lists a thread's messages oldest first
     return "SENT" in newest.get("labelIds", [])
 
@@ -168,7 +194,7 @@ def get_thread(service, thread_id):
 
     Bodies stay in memory only: never print or log them.
     """
-    thread = service.users().threads().get(userId="me", id=thread_id, format="full").execute()
+    thread = service.users().threads().get(userId="me", id=thread_id, format="full").execute(num_retries=RETRIES)
     messages = []
     for msg in thread["messages"]:
         messages.append({
@@ -192,10 +218,11 @@ def create_draft(service, raw_message, thread_id):
     return service.users().drafts().create(userId="me", body=body).execute()["id"]
 
 
-def fetch_emails_since(service, since: datetime, max_results=100):
+def fetch_emails_since(service, since: datetime, max_results=300):
     """Return Primary-inbox emails received after `since`, with bodies (see list_full).
 
-    Gmail's `after:` accepts a Unix timestamp in seconds.
+    Gmail's `after:` accepts a Unix timestamp in seconds. All pages are read (up to 300
+    emails, about a month of my mail), so nothing is skipped after a long break.
     """
     query = f"{BASE_QUERY} after:{int(since.timestamp())}"
     return list_full(service, query=query, max_results=max_results)

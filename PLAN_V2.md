@@ -157,22 +157,27 @@ Notes from testing: prompt rules added (only fixed dates become events; "answer 
 reply, not a to-do; a personal "are you in?" is a reply, formal invitations are RSVPs). Known
 noise for M5: a registration deadline can show up both as an event and inside a reply.
 
-### M5: Cross-section dedup and the no-send test (1.5 h)
-- [ ] "Never propose the same item twice" across all sections, in `dedup.py`:
+### M5: Cross-section dedup and the no-send test (1.5 h). DONE 29 Nov
+- [x] "Never propose the same item twice" across all sections, in `dedup.py`:
       - the same email can't produce the same kind of item twice (`email_id` + `section`
         remembered in SQLite, any status, 30 days),
       - replies: one per thread unless a newer message arrives in that thread,
       - events: same date + similar title as any past event proposal,
       - to-do vs event: a to-do and a deadline for the same thing → keep the to-do only.
-- [ ] Full `tests/test_no_send.py`:
+- [x] Full `tests/test_no_send.py`:
       - a code scan of `butler/` and `scripts/`,
       - a run of the reply and calendar approve functions with a fake Google service that fails
         the test if any `send`, `patch`, `update`, `move` or attendee field is used.
-- [ ] Port v1's 9 dedup examples into `tests/test_dedup.py`, plus new cross-section cases.
+- [x] Port v1's 9 dedup examples into `tests/test_dedup.py`, plus new cross-section cases.
 
 **DONE WHEN:** `uv run pytest` passes. Adding a line like `service.users().drafts().send(...)`
 anywhere makes the test FAIL (try it, then undo it). Running `/morning` twice in a row: the second
 session shows no new items in any section.
+
+Notes: Gmail fetch now retries on rate limits, reads every page (up to 300 emails) and skips the
+thread check for mailing lists (the first catch-up after 13 days hit Google's per-minute quota and
+showed v1 only ever read 100 emails). The 16–27 Nov backlog was skipped on purpose (my choice).
+Still shown twice sometimes: a reply plus a regular event from the same email (one Skip tap).
 
 ### M6: Three-morning trial (3 mornings × 10 min)
 Each morning: `/morning`, clear all three sections, then check Todoist, Gmail drafts and

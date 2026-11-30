@@ -47,6 +47,7 @@ def find_proposals(emails):
         proposals,
         open_task_titles=[t["content"] for t in open_tasks],
         past_proposals=db.recent_proposals(days=PAST_PROPOSAL_DAYS),
+        open_tasks=open_tasks,
     )
     proposals, on_calendar = check_calendar(proposals)
     duplicates += on_calendar

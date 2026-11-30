@@ -152,7 +152,7 @@ SECTIONS = [("todo", "📝 To-dos"), ("reply", "✉️ Replies"), ("event", "�
 CAP = 5  # max items shown per section per session; the rest wait for the next session
 COMING_SOON = {}  # sections not built yet (all three are live since M4)  # removed as they get built
 SECTION_KEYS = [key for key, _ in SECTIONS]
-SECTION_OF_ACTION = {"new": "todo", "update": "todo", "reply": "reply", "event": "event"}
+SECTION_OF_ACTION = db.SECTION_OF_ACTION
 
 
 async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
@@ -172,6 +172,10 @@ async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
     if expired or reset:
         log.info("session: %d item(s) expired, %d date question(s) reset", expired, reset)
     for p in proposals:
+        if p["action"] == "reply":
+            # One reply card per thread: a newer email replaces an older unanswered card.
+            for old in db.supersede_replies(p["thread_id"]):
+                await _retire_old_message(bot, old, "↩︎ Replaced by a newer email in this thread")
         # All saved; the cap only limits what's SHOWN.
         db.add_proposal(p, section=SECTION_OF_ACTION[p["action"]])
     session_id = db.create_session(today, SECTION_KEYS[0])
@@ -239,15 +243,15 @@ async def send_section(bot, session_id, index, duplicates=()):
     return True
 
 
-async def _retire_old_message(bot, p):
-    """An item shown before gets a new message today: take the buttons off the old one,
+async def _retire_old_message(bot, p, note="↩︎ Moved to a newer session"):
+    """Take the buttons off a proposal's old message (it was re-sent, or replaced),
     so only one message per item can be tapped."""
     if not p.get("message_id"):
         return
     try:
         await bot.edit_message_text(
             chat_id=_chat_id(), message_id=p["message_id"],
-            text=f"{render_proposal(p)}\n\n<i>↩︎ Moved to a newer session</i>",
+            text=f"{render_proposal(p)}\n\n<i>{note}</i>",
             parse_mode=ParseMode.HTML, disable_web_page_preview=True,
         )
     except TelegramError as e:  # e.g. I deleted the old message: nothing to retire

@@ -16,6 +16,8 @@ Smoke test:  uv run python -m butler.dedup   (runs a few example comparisons)
 
 import re
 
+from butler import db
+
 # Two titles count as the same if at least this share of their meaningful words overlap.
 THRESHOLD = 0.7
 
@@ -66,39 +68,70 @@ def update_key(p):
     return (p["task_id"], tuple(sorted(p["changes"].items())))
 
 
-def remove_duplicates(proposals, open_task_titles, past_proposals):
-    """Returns (kept, dropped). Each dropped item is (proposal, matching title).
+def remove_duplicates(proposals, open_task_titles, past_proposals, open_tasks=()):
+    """Returns (kept, dropped). Each dropped item is (proposal, why / matching title).
 
-    Also catches two emails in the same batch producing the same to-do or update.
+    Rules, across all three sections (past = proposals from the last 30 days, any status):
+    1. An email that already produced an item in a section never produces another one there.
+    2. To-dos: title matches an open task, a past to-do or one earlier in this batch;
+       updates: the same change to the same task.
+    3. Replies: one per thread. Two emails of one thread in this batch → keep the first
+       (Gmail lists newest first). A NEWER email in a thread with an older reply is kept;
+       the bot then replaces the older card (db.supersede_replies).
+    4. Events: same day + similar title as a past or batch event.
+    5. A calendar "deadline" for something that is already a to-do (same email, or a similar
+       title due that same day) → dropped: the to-do covers it.
+    `open_tasks` (Todoist task dicts) is only used for rule 5.
     """
     kept, dropped = [], []
+    seen_email_sections = {(p["email_id"], db.SECTION_OF_ACTION[p["action"]]) for p in past_proposals}
     seen_titles = list(open_task_titles) + [p["title"] for p in past_proposals if p["action"] == "new"]
     seen_updates = {update_key(p) for p in past_proposals if p["action"] == "update"}
     seen_events = [p for p in past_proposals if p["action"] == "event"]
+    seen_reply_threads = set()
+    # For rule 5: every to-do we know of, as (title, due date).
+    known_todos = ([(t["content"], ((t.get("due") or {}).get("date") or "")[:10]) for t in open_tasks] +
+                   [(p["title"], p.get("due_date")) for p in past_proposals if p["action"] == "new"] +
+                   [(p["title"], p.get("due_date")) for p in proposals if p["action"] == "new"])
+    todo_emails = {p["email_id"] for p in proposals if p["action"] == "new"}
+
     for p in proposals:
+        section = db.SECTION_OF_ACTION[p["action"]]
+        if (p["email_id"], section) in seen_email_sections:
+            dropped.append((p, "this email was already handled in this section"))
+            continue
+
         if p["action"] == "event":
-            # Same day + similar title as an event proposed before (any status) or in this batch.
+            if p["kind"] == "deadline":
+                twin = next((t for t, due in known_todos if due == p["date"] and is_same(p["title"], t)), None)
+                if p["email_id"] in todo_emails or twin:
+                    dropped.append((p, f"already a to-do{': ' + twin if twin else ''}"))
+                    continue
             twin = next((e for e in seen_events if e["date"] == p["date"] and is_same(p["title"], e["title"])), None)
             if twin:
                 dropped.append((p, f"event already proposed: “{twin['title']}”"))
                 continue
             seen_events.append(p)
-            kept.append(p)
-            continue
-        if p["action"] == "reply":
-            kept.append(p)  # each email is only processed once; cross-section rules come in M5
-            continue
-        if p["action"] == "new":
+
+        elif p["action"] == "reply":
+            if p["thread_id"] in seen_reply_threads:
+                dropped.append((p, "a newer email in this thread already has a reply"))
+                continue
+            seen_reply_threads.add(p["thread_id"])
+
+        elif p["action"] == "new":
             match = find_match(p["title"], seen_titles)
             if match:
                 dropped.append((p, match))
                 continue
             seen_titles.append(p["title"])
-        else:
+
+        else:  # update
             if update_key(p) in seen_updates:
                 dropped.append((p, f"same update already proposed for “{p['title']}”"))
                 continue
             seen_updates.add(update_key(p))
+
         kept.append(p)
     return kept, dropped
 
