@@ -28,7 +28,7 @@ from telegram.error import TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
-from butler import brief, db, pipeline, todoist_client
+from butler import brief, db, pipeline, replies, todoist_client
 from butler.extractor import sender_name
 from butler.google_auth import LoginNeeded
 
@@ -63,6 +63,13 @@ def render_proposal(p):
     head = ""
     if p.get("created_at") and db.is_carry_over(p, date.today()):
         head = f"↩︎ <i>from {_pretty(p['created_at'][:10])}</i>\n"
+    if p["action"] == "reply":
+        return (
+            head +
+            f"✉️ <b>Reply to {e(p['email_from'])}</b>\n"
+            f"💬 {e(p['reason'])}\n"
+            f'🔗 <a href="{e(p["email_link"])}">Open thread</a>'
+        )
     if p["action"] == "update":
         before, changes = p["before"], p["changes"]
         head += f"🔄 <b>Update:</b> {e(before['title'])}\n"
@@ -82,9 +89,11 @@ def render_proposal(p):
 
 
 def first_keyboard(p, pid):
-    """[✅ Add] [⏭ Skip] for new tasks, [🔄 Update] [⏭ Skip] for updates."""
-    first = (InlineKeyboardButton("🔄 Update", callback_data=f"upd:{pid}") if p["action"] == "update"
-             else InlineKeyboardButton("✅ Add", callback_data=f"add:{pid}"))
+    """[✅ Add] for new tasks, [🔄 Update] for updates, [✅ Approve] for replies; each with [⏭ Skip]."""
+    first = {
+        "update": InlineKeyboardButton("🔄 Update", callback_data=f"upd:{pid}"),
+        "reply": InlineKeyboardButton("✅ Approve", callback_data=f"rep:{pid}"),
+    }.get(p["action"], InlineKeyboardButton("✅ Add", callback_data=f"add:{pid}"))
     return InlineKeyboardMarkup([[first, InlineKeyboardButton("⏭ Skip", callback_data=f"skip:{pid}")]])
 
 
@@ -123,8 +132,9 @@ def render_duplicates(duplicates):
 # The sections in session order: (key stored in the database, title shown in Telegram).
 SECTIONS = [("todo", "📝 To-dos"), ("reply", "✉️ Replies"), ("event", "📅 Calendar")]
 CAP = 5  # max items shown per section per session; the rest wait for the next session
-COMING_SOON = {"reply": "coming in M3", "event": "coming in M4"}  # removed as they get built
+COMING_SOON = {"event": "coming in M4"}  # removed as they get built
 SECTION_KEYS = [key for key, _ in SECTIONS]
+SECTION_OF_ACTION = {"new": "todo", "update": "todo", "reply": "reply"}
 
 
 async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
@@ -144,7 +154,8 @@ async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
     if expired or reset:
         log.info("session: %d item(s) expired, %d date question(s) reset", expired, reset)
     for p in proposals:
-        db.add_proposal(p, section="todo")  # all saved; the cap only limits what's SHOWN
+        # All saved; the cap only limits what's SHOWN.
+        db.add_proposal(p, section=SECTION_OF_ACTION[p["action"]])
     session_id = db.create_session(today, SECTION_KEYS[0])
     await show_sections_from(bot, session_id, 0, duplicates)
 
@@ -287,6 +298,43 @@ async def apply_update(bot, p):
     await _edit(bot, p, "<b>Updated 🔄</b>")
 
 
+async def approve_reply(bot, p):
+    """Approve on a reply: Gmail draft in the thread, then a "Send reply to X" task.
+
+    Nothing is sent: the draft waits in Gmail for me to edit and send it myself.
+    """
+    if not db.move_status(p["id"], ["pending"], "approved"):
+        return  # double tap, or already skipped
+    await _edit(bot, p, "⏳ <i>Writing the draft…</i>")
+    try:
+        await asyncio.to_thread(replies.draft_reply, p)
+    except replies.AlreadyAnswered:
+        db.move_status(p["id"], ["approved"], "skipped")
+        await _edit(bot, p, "<b>Already answered in Gmail</b> · no draft needed")
+        return
+    except Exception as e:
+        # No draft was saved: put it back so I can try again (or skip).
+        db.move_status(p["id"], ["approved"], "pending")
+        log.warning("proposal %s: draft failed (%s)", p["id"], type(e).__name__)
+        await _edit(bot, p, "⚠️ Couldn't save the draft. Try again in a moment.", first_keyboard(p, p["id"]))
+        return
+
+    try:
+        task = await asyncio.to_thread(
+            todoist_client.create_task,
+            content=f"{brief.SEND_REPLY_PREFIX} {p['to_name']}",
+            description=f"Draft saved in Gmail: edit and send it from the thread.\n\n📧 {p['email_link']}",
+            due_date=date.today().isoformat(),
+        )
+    except requests.HTTPError as e:
+        log.warning("proposal %s: draft saved, Todoist refused the task (%s)", p["id"], e.response.status_code)
+        await _edit(bot, p, "<b>Draft saved ✅</b> · ⚠️ the Todoist task couldn't be added")
+        return
+    db.set_todoist_task_id(p["id"], task["id"])
+    await _edit(bot, p, "<b>Draft saved ✅</b> in the thread · task added: "
+                        f"<i>{html.escape(brief.SEND_REPLY_PREFIX)} {html.escape(p['to_name'])}</i>")
+
+
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()  # stops the loading spinner on the button
@@ -306,6 +354,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _edit(context.bot, p, "<b>Skipped ⏭</b>")
     elif kind == "upd" and p["action"] == "update":
         await apply_update(context.bot, p)
+    elif kind == "rep" and p["action"] == "reply":
+        await approve_reply(context.bot, p)
     elif kind == "add":
         if db.move_status(p["id"], ["pending"], "awaiting_date"):
             await _edit(context.bot, p, "<b>When is the deadline?</b>\nTap one, or type a date "

@@ -114,6 +114,7 @@ def list_full(service, query=BASE_QUERY, max_results=15):
     Bodies stay in memory / local files only: never print or log them.
     """
     resp = service.users().messages().list(userId="me", q=query, maxResults=max_results).execute()
+    me = my_address(service)
     emails = []
     for ref in resp.get("messages", []):
         msg = service.users().messages().get(userId="me", id=ref["id"], format="full").execute()
@@ -125,8 +126,70 @@ def list_full(service, query=BASE_QUERY, max_results=15):
             "date": _header(msg, "Date"),
             "snippet": html.unescape(msg.get("snippet", "")),
             "body": _body_text(msg["payload"]),
+            # Signals for the replies section (M3), worked out in code, not by the LLM:
+            "list_unsubscribe": bool(_header(msg, "List-Unsubscribe")),  # mailing list
+            "addressed": _addressed(msg, me),                  # "to", "cc" or "other"
+            "answered": thread_answered(service, msg["threadId"]),  # newest message is mine
         })
     return emails
+
+
+# ---------- Reply helpers (M3). Reading, plus creating DRAFTS. Never sending. ----------
+
+_my_address = None
+
+
+def my_address(service):
+    """The Gmail address we're logged in as (asked once, then remembered)."""
+    global _my_address
+    if _my_address is None:
+        _my_address = service.users().getProfile(userId="me").execute()["emailAddress"].lower()
+    return _my_address
+
+
+def _addressed(msg, me):
+    """Was this email sent To me, only Cc'd to me, or neither (Bcc, a list, an alias)?"""
+    if me in _header(msg, "To").lower():
+        return "to"
+    if me in _header(msg, "Cc").lower():
+        return "cc"
+    return "other"
+
+
+def thread_answered(service, thread_id):
+    """True if the newest message in the thread is one I sent (so it's already answered)."""
+    thread = service.users().threads().get(userId="me", id=thread_id, format="minimal").execute()
+    newest = thread["messages"][-1]  # Gmail lists a thread's messages oldest first
+    return "SENT" in newest.get("labelIds", [])
+
+
+def get_thread(service, thread_id):
+    """All messages in a thread, oldest first, with the headers a reply needs and the body.
+
+    Bodies stay in memory only: never print or log them.
+    """
+    thread = service.users().threads().get(userId="me", id=thread_id, format="full").execute()
+    messages = []
+    for msg in thread["messages"]:
+        messages.append({
+            "id": msg["id"],
+            "labels": msg.get("labelIds", []),
+            "from": _header(msg, "From"),
+            "reply_to": _header(msg, "Reply-To"),
+            "subject": _header(msg, "Subject"),
+            "date": _header(msg, "Date"),
+            "message_id": _header(msg, "Message-ID"),
+            "references": _header(msg, "References"),
+            "body": _body_text(msg["payload"]),
+        })
+    return messages
+
+
+def create_draft(service, raw_message, thread_id):
+    """Save a DRAFT in the given thread and return its draft ID. It is not sent: I send it
+    myself from Gmail. (There is deliberately no function here that sends anything.)"""
+    body = {"message": {"raw": raw_message, "threadId": thread_id}}
+    return service.users().drafts().create(userId="me", body=body).execute()["id"]
 
 
 def fetch_emails_since(service, since: datetime, max_results=100):

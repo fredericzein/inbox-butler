@@ -1,4 +1,5 @@
-"""Extractor: asks the MIT Parley API (see docs/parley.md) to turn emails into to-do proposals.
+"""Extractor: asks the MIT Parley API (see docs/parley.md) to turn emails into proposals:
+to-dos (new/update, v1) and replies (M3). One call per email returns both.
 
 Smoke test:  uv run python -m butler.extractor   (ping only, uses the free Llama model)
 Real test:   uv run python scripts/run_once.py --dry-run --fixtures
@@ -45,10 +46,19 @@ Never propose something already covered by an open task without changes.
 Choose "update" only when you are confident the email is about that exact task. If unsure,
 propose "new" and mention the possible matching task in the reason.
 
-Return ONLY JSON:
+Also decide whether the email needs a written REPLY from {my_name} personally. Yes for a direct
+question, a request for information or a decision, or a scheduling question addressed to
+{my_name}. No for newsletters, notifications, receipts, mass emails, FYIs, emails where {my_name}
+is only CC'd and nobody asks them anything (see "addressed_to_me"), invitations that only ask for
+an RSVP (handled separately), or anything fully covered by an action item above (e.g. "fill in the
+form"). At most one reply per email. "to_name" is the sender's first name. "summary" says what
+{my_name}'s reply would say, ≤ 15 words, e.g. "Confirm Thursday 3pm works and ask which room".
+
+Return ONLY JSON ("items" and "replies" may be empty lists):
 {{"items":[{{"action":"new|update","email_id":"...","task_id":null,
 "title":"verb-first, ≤ 10 words","due_date":"YYYY-MM-DD or null",
-"changes":{{"title":null,"due_date":null}}, "reason":"≤ 15 words why", "confidence":0.0-1.0}}]}}
+"changes":{{"title":null,"due_date":null}}, "reason":"≤ 15 words why", "confidence":0.0-1.0}}],
+"replies":[{{"email_id":"...","to_name":"...","summary":"...","confidence":0.0-1.0}}]}}
 
 EMAILS:
 {emails_json}
@@ -61,8 +71,22 @@ _NULLABLE_STRING = {"type": ["string", "null"]}
 RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["items"],
+    "required": ["items", "replies"],
     "properties": {
+        "replies": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["email_id", "to_name", "summary", "confidence"],
+                "properties": {
+                    "email_id": {"type": "string"},
+                    "to_name": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "confidence": {"type": "number"},
+                },
+            },
+        },
         "items": {
             "type": "array",
             "items": {
@@ -137,6 +161,7 @@ def build_prompt(email, open_tasks, today=None):
         for t in open_tasks
     ]
     email_for_llm = {k: email.get(k, "") for k in ("id", "thread_id", "from", "subject", "date", "body")}
+    email_for_llm["addressed_to_me"] = email.get("addressed", "unknown")  # "to", "cc" or "other"
     return PROMPT_TEMPLATE.format(
         my_name=os.environ["MY_NAME"],
         my_email=os.environ["MY_EMAIL"],
@@ -214,7 +239,79 @@ def validate(raw_text, email, tasks_by_id):
             # Sender's NAME only (no address, no subject): that's all Telegram may show.
             "email_from": sender_name(email.get("from", "")),
         })
+    proposals.extend(_validate_replies(data, email))
     return proposals
+
+
+# Senders that are machines, not people: nobody reads a reply to these.
+AUTOMATED_SENDER = re.compile(
+    r"^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|mailer-daemon|newsletters?|news|"
+    r"updates?|info|support|billing|account|marketing|hello|team)([+.\-_][^@]*)?@", re.I)
+
+
+def is_from_me(from_header):
+    """True if I sent this myself: my Gmail address, or my own name from another account
+    (e.g. my MIT address). Replying to myself makes no sense."""
+    load_dotenv()
+    name, address = parseaddr(from_header)
+    my_email, my_name = os.environ.get("MY_EMAIL", "").lower(), os.environ.get("MY_NAME", "").lower()
+    return bool(address and address.lower() == my_email) or bool(name and name.strip('" ').lower() == my_name)
+
+
+def reply_block_reason(email):
+    """Why this email can never get a reply proposal (checked in code), or None if it can."""
+    address = parseaddr(email.get("from", ""))[1]
+    if is_from_me(email.get("from", "")):
+        return "sent by me"
+    if email.get("list_unsubscribe"):
+        return "mailing list"
+    if AUTOMATED_SENDER.match(address):
+        return "automated sender"
+    if email.get("answered"):
+        return "already answered"
+    return None
+
+
+def _validate_replies(data, email):
+    """Clean reply proposals from the model's "replies" list (at most one per email)."""
+    replies = data.get("replies")
+    if not isinstance(replies, list):
+        raise ExtractionError('missing "replies" list')
+    if not replies:
+        return []
+    blocked = reply_block_reason(email)
+    if blocked:
+        log.info("email %s: reply dropped (%s)", email["id"], blocked)
+        return []
+    item = replies[0]
+    if not isinstance(item, dict):
+        raise ExtractionError("reply is not an object")
+    summary = (item.get("summary") or "").strip()
+    if not summary:
+        raise ExtractionError("empty reply summary")
+    try:
+        confidence = float(item.get("confidence"))
+    except (TypeError, ValueError):
+        raise ExtractionError("reply confidence is not a number")
+    if not 0.0 <= confidence <= 1.0:
+        raise ExtractionError(f"reply confidence {confidence} out of range")
+    name = sender_name(email.get("from", ""))
+    to_name = (item.get("to_name") or "").strip() or name.split()[0]
+    return [{
+        "action": "reply",
+        "email_id": email["id"],          # our own IDs, not the model's copy
+        "thread_id": email["thread_id"],
+        "task_id": None,
+        "title": f"Reply to {to_name}",
+        "to_name": to_name,
+        "due_date": None,
+        "changes": {},
+        "before": None,
+        "reason": summary,                # the one-line summary of the proposed reply
+        "confidence": confidence,
+        "email_link": f"https://mail.google.com/mail/u/0/#all/{email['thread_id']}",
+        "email_from": name,
+    }]
 
 
 def _ask_parley(client, model, prompt):

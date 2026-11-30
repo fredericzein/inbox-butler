@@ -1,0 +1,12 @@
+{
+ "date": "Mon, 16 Nov 2026 09:12:00 -0500",
+ "list_unsubscribe": false,
+ "addressed": "to",
+ "answered": false,
+ "subject": "Onboarding form for the TA position",
+ "body": "Dear Fred,\n\nWelcome to the TA team! Please fill in the onboarding form at the link below by Friday 20 November so we can set up your payroll.\n\nhttps://forms.example.edu/ta-onboarding\n\nThanks,\nMaria Gomez\nDepartment Administrator",
+ "from": "Maria Gomez <mgomez@example.edu>",
+ "id": "syn04",
+ "thread_id": "synthread04",
+ "snippet": "Dear Fred,\n\nWelcome to the TA team! Please fill in the onboarding form at the link below by Friday 2"
+}

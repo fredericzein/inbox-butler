@@ -79,13 +79,13 @@ def strip_html(text):
 def print_sections(new_proposals):
     """What the session would show, without changing anything (read-only look at SQLite)."""
     today = date.today()
-    waiting = db.open_items("todo", today)  # carry-overs from earlier sessions (read-only)
-    todo = waiting + list(new_proposals)    # same order as the real session: carry-overs first
     print(f"\nSession preview (cap {bot.CAP} per section):")
     for i, (key, title) in enumerate(bot.SECTIONS, start=1):
         if key in bot.COMING_SOON:
             print(f"  {i}/3 {title}: {bot.COMING_SOON[key]}")
             continue
+        waiting = db.open_items(key, today)  # carry-overs from earlier sessions (read-only)
+        todo = waiting + [p for p in new_proposals if bot.SECTION_OF_ACTION[p["action"]] == key]
         n_carry = min(len(waiting), bot.CAP)
         n_shown = min(len(todo), bot.CAP)
         print(f"  {i}/3 {title}: {n_shown} shown ({n_carry} carried over, {n_shown - n_carry} new), "

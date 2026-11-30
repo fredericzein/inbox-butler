@@ -74,6 +74,9 @@ def remove_duplicates(proposals, open_task_titles, past_proposals):
     seen_titles = list(open_task_titles) + [p["title"] for p in past_proposals if p["action"] == "new"]
     seen_updates = {update_key(p) for p in past_proposals if p["action"] == "update"}
     for p in proposals:
+        if p["action"] == "reply":
+            kept.append(p)  # each email is only processed once; cross-section rules come in M5
+            continue
         if p["action"] == "new":
             match = find_match(p["title"], seen_titles)
             if match:

@@ -100,15 +100,15 @@ Add → deadline, Update and Skip still work exactly as in v1. An item I don't t
 next morning marked "↩︎", and `run_once.py --dry-run --fixtures` shows the same to-dos as v1
 (the Conservice bill, 14 ignored).
 
-### M3: Replies (3 h)
+### M3: Replies (3 h). DONE 29 Nov
 Detect emails that need an answer from me. Approve → a draft in the thread + a "Send reply" task.
-- [ ] Code filters before the LLM (cheap and predictable): skip if the last message in the thread
+- [x] Code filters before the LLM (cheap and predictable): skip if the last message in the thread
       is from me (already answered), if the sender looks automated (`noreply`, `no-reply`,
       `notifications@`…) or if the email has a `List-Unsubscribe` header (mailing list).
-- [ ] Extraction: one Parley call per email now returns to-dos AND replies (see prompt C2).
+- [x] Extraction: one Parley call per email now returns to-dos AND replies (see prompt C2).
       A reply item = `{email_id, to_name, summary (≤ 15 words: what my reply would say), confidence}`.
-- [ ] Telegram: "✉️ Reply to <name>" / "💬 <summary>" / 🔗 Open thread → [✅ Approve] [⏭ Skip].
-- [ ] On Approve (claim `pending → approved` first, as in v1):
+- [x] Telegram: "✉️ Reply to <name>" / "💬 <summary>" / 🔗 Open thread → [✅ Approve] [⏭ Skip].
+- [x] On Approve (claim `pending → approved` first, as in v1):
       1. Re-read the thread from Gmail and write the draft with Parley (prompt C3). The text
          goes straight to Gmail: it is not logged, stored or shown.
       2. `drafts.create` with the right `threadId`. To = Reply-To or From of the message I
@@ -117,8 +117,8 @@ Detect emails that need an answer from me. Approve → a draft in the thread + a
       3. Todoist task "Send reply to <name>", due today, with the thread link in the description.
       4. Edit the message to "Draft saved ✅ · task added". If step 3 fails, the draft stays
          and the message says so. If step 1 or 2 fails, the status goes back to `pending`.
-- [ ] `butler/gmail_client.py` gets `create_reply_draft(...)` and nothing that sends.
-- [ ] Fixtures: hand-written `tests/fixtures/synthetic_reply_*.json` (made-up people, safe to
+- [x] `butler/gmail_client.py` gets `create_reply_draft(...)` and nothing that sends.
+- [x] Fixtures: hand-written `tests/fixtures/synthetic_reply_*.json` (made-up people, safe to
       commit) and 2–3 real ones, anonymised, via `scripts/save_fixtures.py`.
 
 **DONE WHEN:** in `--dry-run --fixtures`, the reply fixtures produce reply items, while
@@ -126,6 +126,10 @@ newsletters, receipts and already-answered threads don't. Live test: send myself
 another account asking a question, run `/morning`, then tap Approve. In Gmail, the draft sits
 **inside that thread** (shown as one conversation) with "Re:" and the right recipient, and
 Todoist has "Send reply to <name>" with the link. Nothing was sent. The to-do section still works.
+
+Notes from the live test: replies are never proposed for emails I sent myself (my Gmail address
+or my own name, e.g. from my MIT account). A draft made through the API can take a while to
+appear in the Outlook app (its Gmail sync is slow); Gmail web and iPhone Mail show it at once.
 
 ### M4: Calendar (3 h)
 Suggest events, deadlines and RSVPs from email. Skip ones already on the calendar and flag conflicts.

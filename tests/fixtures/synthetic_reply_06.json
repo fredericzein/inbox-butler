@@ -1,0 +1,12 @@
+{
+ "date": "Mon, 16 Nov 2026 09:12:00 -0500",
+ "list_unsubscribe": false,
+ "addressed": "to",
+ "answered": true,
+ "subject": "Re: Notes from Monday",
+ "body": "Hi Fred, could you send me your notes from Monday's session when you get a chance?\n\nJonas",
+ "from": "Jonas Weber <jonas.weber@example.com>",
+ "id": "syn06",
+ "thread_id": "synthread06",
+ "snippet": "Hi Fred, could you send me your notes from Monday's session when you get a chance?\n\nJonas"
+}
