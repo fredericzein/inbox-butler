@@ -201,6 +201,9 @@ def get_thread(service, thread_id):
             "id": msg["id"],
             "labels": msg.get("labelIds", []),
             "from": _header(msg, "From"),
+            "to": _header(msg, "To"),
+            "cc": _header(msg, "Cc"),
+            "internal_date": int(msg.get("internalDate", 0)),  # when Gmail got it, in ms since 1970
             "reply_to": _header(msg, "Reply-To"),
             "subject": _header(msg, "Subject"),
             "date": _header(msg, "Date"),
@@ -216,6 +219,16 @@ def create_draft(service, raw_message, thread_id):
     myself from Gmail. (There is deliberately no function here that sends anything.)"""
     body = {"message": {"raw": raw_message, "threadId": thread_id}}
     return service.users().drafts().create(userId="me", body=body).execute()["id"]
+
+
+# ---------- Follow-ups (M7): read-only look at my Sent folder ----------
+
+def sent_messages(service, after: datetime, before: datetime, limit=100):
+    """(message ID, thread ID) of messages I sent between `after` and `before`, newest first.
+    One request: Gmail's list already includes each message's thread ID."""
+    query = f"in:sent after:{int(after.timestamp())} before:{int(before.timestamp())}"
+    resp = service.users().messages().list(userId="me", q=query, maxResults=limit).execute(num_retries=RETRIES)
+    return [(ref["id"], ref["threadId"]) for ref in resp.get("messages", [])]
 
 
 # ---------- Read-only checks for the trial report (M6) ----------

@@ -8,7 +8,7 @@ import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from butler import calendar_client, db, dedup, extractor, gmail_client, todoist_client
+from butler import calendar_client, db, dedup, extractor, followups, gmail_client, todoist_client
 from butler.calendar_client import format_time, proposal_times
 
 log = logging.getLogger(__name__)
@@ -36,13 +36,17 @@ def fetch_emails(use_fixtures=False):
     return [e for e in emails if e["id"] not in done]
 
 
-def find_proposals(emails):
+def find_proposals(emails, with_followups=False, remember=True):
     """Returns (proposals, skipped_email_ids, duplicates). Reads Todoist, never writes to it.
 
     `duplicates` is a list of (proposal, matching title) that were dropped by dedup.
+    with_followups: also look in my Sent folder for unanswered emails (M7, real Gmail only).
+    remember=False (dry runs): follow-up "no" answers aren't stored, so nothing is written.
     """
     open_tasks = todoist_client.list_open_tasks()
     proposals, skipped = extractor.extract(emails, open_tasks)
+    if with_followups:
+        proposals += find_followups(remember)
     proposals, duplicates = dedup.remove_duplicates(
         proposals,
         open_task_titles=[t["content"] for t in open_tasks],
@@ -54,6 +58,15 @@ def find_proposals(emails):
     for p, match in duplicates:
         log.info("email %s: dropped duplicate of %r", p["email_id"], match)
     return proposals, skipped, duplicates
+
+
+def find_followups(remember=True):
+    """Follow-up proposals, or [] if that part fails: it must never stop the morning session."""
+    try:
+        return followups.find_followups(remember=remember)
+    except Exception as e:
+        log.warning("follow-ups skipped this time (%s)", type(e).__name__)
+        return []
 
 
 def _overlaps(a_start, a_end, b_start, b_end):

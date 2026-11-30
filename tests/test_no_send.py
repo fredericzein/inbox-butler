@@ -160,6 +160,11 @@ def test_every_approve_path_only_uses_safe_google_methods(monkeypatch):
     db.move_status(todo["id"], ["pending"], "awaiting_date")
     asyncio.run(bot.create_task(fb, db.get_proposal(todo["id"]), due_date="2030-01-02"))
 
+    follow = _stored(dict(common, action="followup", title="Follow up with Dana", to_name="Dana",
+                          sent_on="2030-01-01", email_id="e4"), "followup")
+    asyncio.run(bot.approve_followup(fb, follow))  # reads the thread (Dana answered): no task
+
     used = [name for name, _ in google.calls]
     assert "create" in used and "insert" in used  # the draft and the event really happened
     assert {db.get_proposal(i)["status"] for i in (reply["id"], event["id"], todo["id"])} == {"approved"}
+    assert db.get_proposal(follow["id"])["status"] == "skipped"  # the fake thread's newest is theirs

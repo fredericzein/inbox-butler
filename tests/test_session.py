@@ -79,12 +79,12 @@ def test_cap_of_five_and_sections_in_order():
     fb = FakeBot()
     run(bot.send_session([proposal(i, confidence=i / 10) for i in range(1, 8)], bot=fb))
     texts = fb.texts()
-    assert texts[0].startswith("<b>1/3 📝 To-dos</b> · 5 · 2 more next time")
+    assert texts[0].startswith("<b>1/4 📝 To-dos</b> · 5 · 2 more next time")
     items = [t for t in texts if t.startswith("📝")]
     assert len(items) == 5
     assert "Do thing number 7" in items[0]       # most confident first
     assert fb.next_button().startswith("next:")  # waits for me
-    assert not any("2/3" in t for t in texts)    # replies not sent yet
+    assert not any("2/4" in t for t in texts)    # replies not sent yet
 
 
 def test_privacy_sender_name_only():
@@ -101,8 +101,8 @@ def test_next_moves_on_once():
     q = FakeQuery()
     run(bot.on_next(q, fb, int(session_id), key))
     texts = fb.texts()
-    assert any(t.startswith("<b>2/3 ✉️ Replies</b>") for t in texts)
-    assert any(t.startswith("<b>3/3 📅 Calendar</b>") for t in texts)
+    assert any(t.startswith("<b>2/4 ✉️ Replies</b>") for t in texts)
+    assert any(t.startswith("<b>3/4 📅 Calendar</b>") for t in texts)
     assert "That's all for today" in texts[-1]
     n = len(texts)
     run(bot.on_next(FakeQuery(), fb, int(session_id), key))  # double tap

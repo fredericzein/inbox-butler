@@ -57,6 +57,7 @@ step we're on. When a step is verified working, tick its boxes in PLAN.md.
 - `butler/extractor.py`     – Parley call: emails + open tasks → list of proposals (new/update)
 - `butler/db.py`            – SQLite helpers
 - `butler/dedup.py`         – drop proposals whose title matches an open task / recent proposal
+- `butler/followups.py`     – sent emails still waiting for an answer → follow-up proposals (M7)
 - `butler/pipeline.py`      – fetch → extract → dedup, shared by run_once.py and /checknew
 - `butler/bot.py`           – Telegram digest, button handlers, commands (/checknew,
                               /checkexisting, /help, only for my chat), daily job (entry point)

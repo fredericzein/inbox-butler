@@ -5,7 +5,7 @@ Proposal status flow:  pending → awaiting_date → approved
                         pending / awaiting_date → expired   (not answered within 3 days,
                                                              or a newer email replaced a reply)
 
-Each proposal belongs to a section: todo (v1), reply (M3) or event (M4).
+Each proposal belongs to a section: todo (v1), reply (M3), event (M4) or followup (M7).
 Privacy: we store IDs, the proposal (title, one-line reason, sender name, dates) and my
 decisions. Never email subjects, bodies or draft text.
 
@@ -20,7 +20,8 @@ from pathlib import Path
 DB_FILE = Path(__file__).resolve().parent.parent / "butler.db"
 
 # Which section each kind of proposal belongs to.
-SECTION_OF_ACTION = {"new": "todo", "update": "todo", "reply": "reply", "event": "event"}
+SECTION_OF_ACTION = {"new": "todo", "update": "todo", "reply": "reply", "event": "event",
+                     "followup": "followup"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS proposals (
@@ -37,7 +38,7 @@ CREATE TABLE IF NOT EXISTS proposals (
 );
 
 -- One row per morning session (/morning or /checknew). `section` is where it stands now:
--- todo → reply → event → done. [Next ▶] moves it on with one conditional UPDATE.
+-- todo → reply → event → followup → done. [Next ▶] moves it on with one conditional UPDATE.
 CREATE TABLE IF NOT EXISTS sessions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     day        TEXT NOT NULL,
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 -- Gmail message IDs we've already sent to the extractor: never processed twice.
+-- Also my SENT messages that Parley said need no follow-up (M7), so they're never asked again.
 CREATE TABLE IF NOT EXISTS processed_emails (
     email_id     TEXT PRIMARY KEY,
     processed_at TEXT NOT NULL

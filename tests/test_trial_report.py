@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from butler import bot, calendar_client, db, gmail_client, replies, todoist_client
+from butler import bot, calendar_client, db, followups, gmail_client, replies, todoist_client
 from tests.test_session import FakeBot, FakeQuery, temp_db  # noqa: F401  (temp_db: autouse fixture)
 
 spec = importlib.util.spec_from_file_location(
@@ -50,6 +50,7 @@ def world(monkeypatch):
     monkeypatch.setattr(gmail_client, "draft_thread", lambda svc, did: w["drafts"].get(did))
     monkeypatch.setattr(gmail_client, "thread_labels", lambda svc, tid: [["INBOX"]])
     monkeypatch.setattr(gmail_client, "count_sent_since", lambda svc, since: 0)
+    monkeypatch.setattr(followups, "still_waiting", lambda svc, tid: True)
     return w
 
 
@@ -61,14 +62,15 @@ def play_morning():
                  base("e2", action="new", title="Read newsletter"),
                  base("e3", action="reply", title="Reply to Dana", to_name="Dana"),
                  base("e4", action="event", kind="event", title="Guest lecture", date=DAY,
-                      start_time="16:00", end_time="17:30", location=None, rsvp_by=None, conflicts=[])]
+                      start_time="16:00", end_time="17:30", location=None, rsvp_by=None, conflicts=[]),
+                 base("e5", action="followup", title="Follow up with Sam", to_name="Sam", sent_on="2026-11-25")]
     asyncio.run(bot.send_session(proposals, bot=fb, kind="morning", started_at=started))
     session = db.sessions_on(TODAY)[-1]
 
     def shown(title):  # look it up when it's on screen: replies/events appear after Next
         return next(p for p in db.session_items(session["id"]) if p["title"] == title)
 
-    # Taps: Add + date, Skip, Next, Approve, Next, Add to calendar, Finish.
+    # Taps: Add + date, Skip, Next, Approve, Next, Add to calendar, Next, Add task, Finish.
     db.move_status(shown("Send signed form")["id"], ["pending"], "awaiting_date")
     asyncio.run(bot.create_task(fb, shown("Send signed form"), due_date=DAY))
     db.move_status(shown("Read newsletter")["id"], ["pending"], "skipped")
@@ -77,6 +79,8 @@ def play_morning():
     asyncio.run(bot.on_next(FakeQuery(), fb, session["id"], "reply"))
     asyncio.run(bot.approve_event(fb, shown("Guest lecture")))
     asyncio.run(bot.on_next(FakeQuery(), fb, session["id"], "event"))
+    asyncio.run(bot.approve_followup(fb, shown("Follow up with Sam")))
+    asyncio.run(bot.on_next(FakeQuery(), fb, session["id"], "followup"))
     return session
 
 
@@ -85,21 +89,23 @@ def test_full_session_report(world):
     session, items, checks, dups, block = report.build(TODAY, 1)
     assert db.get_session(session["id"])["finished_at"]           # "That's all for today" recorded
     assert "in order: yes" in block and "stopped at" not in block
-    assert "| To-dos   |        2 | ? |        1 |              1/1 |" in block
-    assert "| Replies  |        1 | ? |        1 |              1/1 |" in block
-    assert "| Calendar |        1 | ? |        1 |              1/1 |" in block
+    assert "| To-dos     |        2 | ? |        1 |              1/1 |" in block
+    assert "| Replies    |        1 | ? |        1 |              1/1 |" in block
+    assert "| Calendar   |        1 | ? |        1 |              1/1 |" in block
     assert "Minutes from `/morning` to the last tap: 4" in block
     assert "draft in the right thread + Send-reply task" in block
     assert "event at the right time, no guests" in block
+    assert "| Follow-ups |        1 | ? |        1 |              1/1 |" in block
+    assert "follow-up task with thread link" in block
     # Privacy: the log block holds no titles or names.
-    assert "Signed form" not in block and "Dana" not in block and "Guest lecture" not in block
+    assert "Signed form" not in block and "Dana" not in block and "Guest lecture" not in block and "Sam" not in block
 
 
 def test_draft_in_wrong_thread_is_flagged(world):
     play_morning()
     world["drafts"]["D1"] = "some-other-thread"
     *_, block = report.build(TODAY, 1)
-    assert "| Replies  |        1 | ? |        1 |              0/1 |" in block
+    assert "| Replies    |        1 | ? |        1 |              0/1 |" in block
     assert "✗ draft in the WRONG thread" in block
 
 

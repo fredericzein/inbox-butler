@@ -1,4 +1,4 @@
-"""Telegram bot: the morning session (brief → to-dos → replies → calendar) and its buttons.
+"""Telegram bot: the morning session (brief → to-dos → replies → calendar → follow-ups) and its buttons.
 
 Send a session:    uv run python scripts/run_once.py            (see that file)
 Listen for taps:   uv run python -m butler.bot                  (Ctrl+C to stop)
@@ -28,7 +28,7 @@ from telegram.error import TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
-from butler import brief, calendar_client, db, pipeline, replies, todoist_client
+from butler import brief, calendar_client, db, followups, gmail_client, pipeline, replies, todoist_client
 from butler.extractor import sender_name
 from butler.google_auth import LoginNeeded
 
@@ -80,6 +80,14 @@ def render_proposal(p):
             f"💬 {e(p['reason'])}\n"
             f'🔗 <a href="{e(p["email_link"])}">Open email</a>'
         )
+    if p["action"] == "followup":
+        return (
+            head +
+            f"🔔 <b>Follow up with {e(p['to_name'])}</b>\n"
+            f"🕒 You wrote on {_pretty(p['sent_on'])}, no answer yet\n"
+            f"💬 Waiting for {e(p['reason'])}\n"
+            f'🔗 <a href="{e(p["email_link"])}">Open thread</a>'
+        )
     if p["action"] == "reply":
         return (
             head +
@@ -111,6 +119,7 @@ def first_keyboard(p, pid):
         "update": InlineKeyboardButton("🔄 Update", callback_data=f"upd:{pid}"),
         "reply": InlineKeyboardButton("✅ Approve", callback_data=f"rep:{pid}"),
         "event": InlineKeyboardButton("✅ Add to calendar", callback_data=f"cal:{pid}"),
+        "followup": InlineKeyboardButton("✅ Add task", callback_data=f"fol:{pid}"),
     }.get(p["action"], InlineKeyboardButton("✅ Add", callback_data=f"add:{pid}"))
     return InlineKeyboardMarkup([[first, InlineKeyboardButton("⏭ Skip", callback_data=f"skip:{pid}")]])
 
@@ -145,12 +154,13 @@ def render_duplicates(duplicates):
     return "🔁 <b>Skipped as duplicate</b> (already there or proposed recently):\n" + "\n".join(lines)
 
 
-# ---------- The morning session: brief → to-dos → replies → calendar ----------
+# ---------- The morning session: brief → to-dos → replies → calendar → follow-ups ----------
 
 # The sections in session order: (key stored in the database, title shown in Telegram).
-SECTIONS = [("todo", "📝 To-dos"), ("reply", "✉️ Replies"), ("event", "📅 Calendar")]
+SECTIONS = [("todo", "📝 To-dos"), ("reply", "✉️ Replies"), ("event", "📅 Calendar"),
+            ("followup", "🔔 Follow-ups")]
 CAP = 5  # max items shown per section per session; the rest wait for the next session
-COMING_SOON = {}  # sections not built yet (all three are live since M4)  # removed as they get built
+COMING_SOON = {}  # sections not built yet, shown as "coming soon" (none left since M7)
 SECTION_KEYS = [key for key, _ in SECTIONS]
 SECTION_OF_ACTION = db.SECTION_OF_ACTION
 
@@ -392,6 +402,38 @@ async def approve_event(bot, p):
     await _edit(bot, p, f"<b>Added to calendar ✅</b> · task added: <i>{html.escape(title)}</i>")
 
 
+async def approve_followup(bot, p):
+    """Add task on a follow-up: a Todoist task "Follow up with X", due today.
+
+    First a read-only look at the thread: if they answered meanwhile, no task is needed.
+    Nothing is drafted or sent: I write the nudge myself in Gmail.
+    """
+    if not db.move_status(p["id"], ["pending"], "approved"):
+        return  # double tap, or already skipped
+    try:
+        waiting = await asyncio.to_thread(followups.still_waiting, gmail_client.get_service(), p["thread_id"])
+    except Exception as e:  # can't look: add the task anyway, it's harmless
+        log.warning("proposal %s: couldn't re-check the thread (%s)", p["id"], type(e).__name__)
+        waiting = True
+    if not waiting:
+        db.move_status(p["id"], ["approved"], "skipped")
+        await _edit(bot, p, "<b>They already answered ✅</b> · no task needed")
+        return
+    try:
+        task = await asyncio.to_thread(
+            todoist_client.create_task, content=p["title"],
+            description=f"Waiting for {p['reason']} (you wrote on {p['sent_on']}).\n\n📧 {p['email_link']}",
+            due_date=date.today().isoformat(),
+        )
+    except requests.HTTPError as e:
+        db.move_status(p["id"], ["approved"], "pending")
+        log.warning("proposal %s: Todoist refused the follow-up task (%s)", p["id"], e.response.status_code)
+        await _edit(bot, p, "⚠️ Todoist didn't accept that. Try again in a moment.", first_keyboard(p, p["id"]))
+        return
+    db.set_todoist_task_id(p["id"], task["id"])
+    await _edit(bot, p, f"<b>Task added ✅</b> <i>{html.escape(p['title'])}</i> (due today)")
+
+
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()  # stops the loading spinner on the button
@@ -415,6 +457,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await approve_reply(context.bot, p)
     elif kind == "cal" and p["action"] == "event":
         await approve_event(context.bot, p)
+    elif kind == "fol" and p["action"] == "followup":
+        await approve_followup(context.bot, p)
     elif kind == "add":
         if db.move_status(p["id"], ["pending"], "awaiting_date"):
             await _edit(context.bot, p, "<b>When is the deadline?</b>\nTap one, or type a date "
@@ -441,7 +485,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------- Commands ----------
 
 COMMANDS = [
-    ("morning", "Morning session: brief, then to-dos, replies, calendar"),
+    ("morning", "Morning session: brief, then to-dos, replies, calendar, follow-ups"),
     ("checknew", "Same session without the brief (check new email now)"),
     ("checkexisting", "List my open Todoist tasks"),
     ("help", "What can this bot do?"),
@@ -473,7 +517,8 @@ async def run_session(update: Update, context: ContextTypes.DEFAULT_TYPE, with_b
             # Gmail, Todoist and Parley calls are slow and not async: run them in a worker
             # thread so the bot keeps answering button taps meanwhile.
             emails = await asyncio.to_thread(pipeline.fetch_emails)
-            proposals, skipped, duplicates = await asyncio.to_thread(pipeline.find_proposals, emails)
+            proposals, skipped, duplicates = await asyncio.to_thread(
+                pipeline.find_proposals, emails, with_followups=True)
         except LoginNeeded as e:
             log.warning("session: %s", e)
             await update.message.reply_text("⚠️ Google login needed. On the Mac, run:\n"

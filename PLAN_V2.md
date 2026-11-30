@@ -179,6 +179,31 @@ thread check for mailing lists (the first catch-up after 13 days hit Google's pe
 showed v1 only ever read 100 emails). The 16–27 Nov backlog was skipped on purpose (my choice).
 Still shown twice sometimes: a reply plus a regular event from the same email (one Skip tap).
 
+### M7: Follow-ups on sent emails (2 h). DONE 30 Nov (code + tests; live task pending). Pulled forward from the nice-to-haves (30 Nov, my call)
+A 4th section, **🔔 Follow-ups**, after Calendar, so the trial covers all four sections.
+- [x] Find candidates (code, read-only, `butler/followups.py`): emails I sent 3–14 days ago
+      where the newest message in the thread is still mine. Skip threads sent only to myself or
+      to automated addresses (no-reply, notifications…). At most 15 threads checked per session.
+- [x] One Parley call per candidate (prompt C4): does my last message expect an answer? Returns
+      the person's name and a one-line "what I'm waiting for". "Thanks!" / "Sounds good" → no.
+      A "no" is remembered (message ID only), so the same email is never asked about twice.
+- [x] Card: "Follow up with <name> · you wrote on <day>, no answer yet" + the one-liner.
+      [✅ Add task] → Todoist task "Follow up with <name>" (link, due today). [⏭ Skip].
+      Before adding, Gmail is checked again: if they answered meanwhile, no task.
+- [x] Never twice: one follow-up per sent message (`email_id` + section rule), and none if an
+      open Todoist task already matches "Follow up with <name>".
+- [x] No draft, nothing sent: the nudge itself I write in Gmail. Covered by `test_no_send.py`.
+
+**DONE WHEN:** `uv run pytest` passes (candidates, "no" remembered, cap, session order 1/4…4/4,
+approve path with the strict fake Google). Live `--dry-run` lists the follow-ups it would show
+and changes nothing. One real follow-up becomes a Todoist task with the thread link.
+
+Notes from testing: 109 tests pass. Live, my Gmail Sent folder is empty since 24 Sep (I write
+from my MIT account), so today it finds nothing. Replayed "as if 28 Sep" (read-only): it proposed
+one real unanswered email and dropped the threads where the other person had answered. So
+follow-ups only become useful here once the MIT inbox is connected (nice-to-have, waits on IS&T),
+or for emails I send from Gmail. Still to see live: a real card → Add task → Todoist task.
+
 ### M6: Three-morning trial (3 mornings × 10 min)
 Each morning: `/morning` and clear all three sections. Then ask Claude to "fill in today's log":
 it runs `uv run python scripts/trial_report.py --write N` (read-only checks of Todoist,
@@ -286,3 +311,11 @@ Return ONLY JSON: {"body": "..."}
 THREAD (oldest first):
 {THREAD_JSON}   // [{from, date, body}] trimmed to the last 3 messages
 ```
+
+### C4. The follow-up prompt (M7, one call per candidate thread)
+Code first keeps only threads where my message is the newest, 3–14 days old, to a real person.
+Parley then sees the newest 3 messages (from, to, date, body) and answers
+`{"needs_followup", "to_name", "summary", "confidence"}`. YES only if my last message expects an
+answer or action (question, request, proposal awaiting yes/no). NO for thanks, "sounds good",
+confirmations, FYIs, closing answers, automated systems, group announcements. Below 0.6 = no.
+Full text: `butler/followups.py` (PROMPT).

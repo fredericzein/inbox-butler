@@ -37,14 +37,14 @@ def print_table(proposals, emails, skipped, duplicates):
     subjects = {e["id"]: e.get("subject") or "" for e in emails}
     print(f"\n{len(proposals)} proposals from {len(emails)} emails\n")
     if proposals:
-        header = f"{'#':>2}  {'ACTION':<6}  {'CONF':>4}  {'DUE':<10}  {'TITLE':<45}  REASON"
+        header = f"{'#':>2}  {'ACTION':<8}  {'CONF':>4}  {'DUE':<10}  {'TITLE':<45}  REASON"
         print(header)
         print("-" * (len(header) + 40))
         for i, p in enumerate(proposals, start=1):
             due = p["due_date"] or p.get("date") or "-"
             if p["action"] == "update":
                 due = p["changes"].get("due_date", due)
-            print(f"{i:>2}  {p['action']:<6}  {p['confidence']:>4.2f}  {due:<10}  "
+            print(f"{i:>2}  {p['action']:<8}  {p['confidence']:>4.2f}  {due:<10}  "
                   f"{_cut(p['title'], 45):<45}  {_cut(p['reason'], 60)}")
             if p["action"] == "event":
                 when = f"{p['start_time']}–{p['end_time']}" if p["start_time"] else "all day"
@@ -52,6 +52,8 @@ def print_table(proposals, emails, skipped, duplicates):
                 print(f"{'':>4}↳ {p['kind']}: {when}{' · ' + p['location'] if p['location'] else ''}{extra}")
                 for c in p["conflicts"]:
                     print(f"{'':>4}⚠️ conflicts with {c}")
+            if p["action"] == "followup":
+                print(f"{'':>4}↳ you wrote on {p['sent_on']}, no answer yet")
             if p["action"] == "update":
                 for field, new in p["changes"].items():
                     print(f"{'':>4}↳ {field}: {p['before'][field] or '-'} → {new}  (task {p['task_id']})")
@@ -88,13 +90,13 @@ def print_sections(new_proposals):
     print(f"\nSession preview (cap {bot.CAP} per section):")
     for i, (key, title) in enumerate(bot.SECTIONS, start=1):
         if key in bot.COMING_SOON:
-            print(f"  {i}/3 {title}: {bot.COMING_SOON[key]}")
+            print(f"  {i}/{len(bot.SECTIONS)} {title}: {bot.COMING_SOON[key]}")
             continue
         waiting = db.open_items(key, today)  # carry-overs from earlier sessions (read-only)
         todo = waiting + [p for p in new_proposals if bot.SECTION_OF_ACTION[p["action"]] == key]
         n_carry = min(len(waiting), bot.CAP)
         n_shown = min(len(todo), bot.CAP)
-        print(f"  {i}/3 {title}: {n_shown} shown ({n_carry} carried over, {n_shown - n_carry} new), "
+        print(f"  {i}/{len(bot.SECTIONS)} {title}: {n_shown} shown ({n_carry} carried over, {n_shown - n_carry} new), "
               f"{max(len(todo) - bot.CAP, 0)} wait for next time")
 
 
@@ -111,7 +113,10 @@ def main():
     if args.fixtures and not emails:
         sys.exit("No fixtures yet. Run: uv run python scripts/save_fixtures.py")
     print(f"Extracting from {len(emails)} emails…")
-    proposals, skipped, duplicates = pipeline.find_proposals(emails)
+    # Follow-ups come from the real Sent folder, so not with --fixtures. A dry run doesn't
+    # remember the "no follow-up needed" answers (it writes nothing).
+    proposals, skipped, duplicates = pipeline.find_proposals(
+        emails, with_followups=not args.fixtures, remember=not args.dry_run)
 
     if args.dry_run:
         print("\n" + strip_html(brief.build_brief()))

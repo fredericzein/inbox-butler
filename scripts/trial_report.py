@@ -7,7 +7,7 @@ Usage:
 
 Read-only everywhere: it reads the bot's database, Todoist, Gmail and Google Calendar to check
 that every approved item really landed (task with link, draft in the right thread, event at the
-right time with no guests). It never creates, changes or sends anything.
+right time with no guests, follow-up task). It never creates, changes or sends anything.
 
 What goes INTO the log: counts and ✓/✗ checks only (the log may be shared for the proseminar).
 What is printed in the terminal only: item titles and the emails the bot ignored, so you can
@@ -26,7 +26,7 @@ sys.path.insert(0, str(PROJECT_DIR))
 from butler import calendar_client, db, dedup, gmail_client, todoist_client  # noqa: E402
 
 LOG_FILE = PROJECT_DIR / "trial_log_v2.md"
-SECTIONS = [("todo", "To-dos"), ("reply", "Replies"), ("event", "Calendar")]
+SECTIONS = [("todo", "To-dos"), ("reply", "Replies"), ("event", "Calendar"), ("followup", "Follow-ups")]
 OPEN = ("pending", "awaiting_date")
 
 
@@ -83,6 +83,15 @@ def check_event(p, cal):
     return ok, note
 
 
+def check_followup(p):
+    """A "Follow up with X" task exists in Todoist with the thread link."""
+    task = todoist_client.get_task(p["todoist_task_id"]) if p.get("todoist_task_id") else None
+    if task is None:
+        return None, "task not found (done or deleted since?)"
+    ok = p["email_link"] in (task.get("description") or "")
+    return ok, "follow-up task with thread link" if ok else "follow-up task has no link"
+
+
 # ---------- Building the report ----------
 
 def pick_session(day):
@@ -101,6 +110,7 @@ def duplicates_shown(items):
                 continue
             same = (p["section"] == "reply" and q.get("thread_id") == p.get("thread_id") and q["email_id"] == p["email_id"]) or \
                    (p["section"] == "event" and q.get("date") == p.get("date") and dedup.is_same(p["title"], q["title"])) or \
+                   (p["section"] == "followup" and q["email_id"] == p["email_id"]) or \
                    (p["section"] == "todo" and p["action"] == "new" and q["action"] == "new" and dedup.is_same(p["title"], q["title"]))
             if same:
                 dups.append((p, q))
@@ -143,8 +153,10 @@ def build(day, number):
             checks[p["id"]] = check_todo(p)
         elif p["section"] == "reply":
             checks[p["id"]] = check_reply(p, gmail)
-        else:
+        elif p["section"] == "event":
             checks[p["id"]] = check_event(p, cal)
+        else:
+            checks[p["id"]] = check_followup(p)
 
     dups = duplicates_shown(items)
     dup_ids = {p["id"] for p, _ in dups}
@@ -156,18 +168,18 @@ def build(day, number):
     if session["section"] != "done":
         in_order += f" · stopped at {session['section']} (never tapped the last Next)"
     lines = [f"## Morning {number}: {day:%a %-d %b %Y}",
-             f"- Brief arrived first, then sections 1/3 → 2/3 → 3/3 in order: {in_order}",
+             f"- Brief arrived first, then sections 1/4 → 2/4 → 3/4 → 4/4 in order: {in_order}",
              f"- Minutes from `/morning` to the last tap: {mins if mins is not None else '?'}",
              "",
-             "| Section  | Proposed | Real | Approved | Landed correctly | Duplicates | Missed |",
-             "|----------|---------:|-----:|---------:|-----------------:|-----------:|--------|"]
+             "| Section    | Proposed | Real | Approved | Landed correctly | Duplicates | Missed |",
+             "|------------|---------:|-----:|---------:|-----------------:|-----------:|--------|"]
     for key, name in SECTIONS:
         mine = [p for p in items if p["section"] == key]
         approved = [p for p in mine if p["status"] == "approved"]
         landed = sum(1 for p in approved if checks[p["id"]][0] is True)
         unknown = sum(1 for p in approved if checks[p["id"]][0] is None)
         landed_txt = f"{landed}/{len(approved)}" + (f" ({unknown} not checkable)" if unknown else "")
-        lines.append(f"| {name:<8} | {len(mine):>8} | ? | {len(approved):>8} | {landed_txt:>16} | "
+        lines.append(f"| {name:<10} | {len(mine):>8} | ? | {len(approved):>8} | {landed_txt:>16} | "
                      f"{sum(p['id'] in dup_ids for p in mine):>10} | ? |")
     carry = [p for p in items if p["created_at"][:10] < day.isoformat()]
     untapped = [p for p in items if p["status"] in OPEN]

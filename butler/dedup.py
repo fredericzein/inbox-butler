@@ -81,6 +81,8 @@ def remove_duplicates(proposals, open_task_titles, past_proposals, open_tasks=()
     4. Events: same day + similar title as a past or batch event.
     5. A calendar "deadline" for something that is already a to-do (same email, or a similar
        title due that same day) → dropped: the to-do covers it.
+    6. Follow-ups: none if an open task already says "Follow up with <same name>".
+       (Rule 1 already stops a second follow-up for the same sent email.)
     `open_tasks` (Todoist task dicts) is only used for rule 5.
     """
     kept, dropped = [], []
@@ -118,6 +120,12 @@ def remove_duplicates(proposals, open_task_titles, past_proposals, open_tasks=()
                 dropped.append((p, "a newer email in this thread already has a reply"))
                 continue
             seen_reply_threads.add(p["thread_id"])
+
+        elif p["action"] == "followup":
+            match = find_match(p["title"], open_task_titles)
+            if match:
+                dropped.append((p, f"already in Todoist: {match}"))
+                continue
 
         elif p["action"] == "new":
             match = find_match(p["title"], seen_titles)

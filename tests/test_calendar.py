@@ -173,8 +173,8 @@ def test_events_go_to_the_calendar_section():
     fb = FakeBot()
     asyncio.run(bot.send_session([proposal(date=(date.today() + timedelta(days=3)).isoformat())], bot=fb))
     texts = fb.texts()
-    assert texts[0].startswith("<b>1/3 📝 To-dos</b> · nothing new")
-    assert any(t.startswith("<b>3/3 📅 Calendar</b> · 1") for t in texts)
+    assert texts[0].startswith("<b>1/4 📝 To-dos</b> · nothing new")
+    assert any(t.startswith("<b>3/4 📅 Calendar</b> · 1") for t in texts)
     assert fb.next_button().endswith(":event")
 
 
