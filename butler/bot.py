@@ -155,7 +155,8 @@ SECTION_KEYS = [key for key, _ in SECTIONS]
 SECTION_OF_ACTION = db.SECTION_OF_ACTION
 
 
-async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
+async def send_session(proposals, duplicates=(), bot=None, with_brief=False, kind="script",
+                       started_at=None):
     """Start a session: (brief), save the new proposals, then show sections in order.
 
     Pass `bot` when already inside the running bot; scripts leave it out.
@@ -163,7 +164,7 @@ async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
     if bot is None:
         load_dotenv()
         async with Bot(os.environ["TELEGRAM_BOT_TOKEN"]) as bot:
-            return await send_session(proposals, duplicates, bot, with_brief)
+            return await send_session(proposals, duplicates, bot, with_brief, kind, started_at)
 
     today = date.today()
     if with_brief:
@@ -178,7 +179,7 @@ async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
                 await _retire_old_message(bot, old, "↩︎ Replaced by a newer email in this thread")
         # All saved; the cap only limits what's SHOWN.
         db.add_proposal(p, section=SECTION_OF_ACTION[p["action"]])
-    session_id = db.create_session(today, SECTION_KEYS[0])
+    session_id = db.create_session(today, SECTION_KEYS[0], kind, started_at)
     await show_sections_from(bot, session_id, 0, duplicates)
 
 
@@ -229,7 +230,7 @@ async def send_section(bot, session_id, index, duplicates=()):
         msg = await bot.send_message(chat_id, render_proposal(p), parse_mode=ParseMode.HTML,
                                      reply_markup=first_keyboard(p, p["id"]),
                                      disable_web_page_preview=True)
-        db.mark_shown(p["id"], msg.message_id, today)
+        db.mark_shown(p["id"], msg.message_id, today, session_id)
     if dup_note:
         await bot.send_message(chat_id, dup_note.strip(), parse_mode=ParseMode.HTML)
 
@@ -330,7 +331,7 @@ async def approve_reply(bot, p):
         return  # double tap, or already skipped
     await _edit(bot, p, "⏳ <i>Writing the draft…</i>")
     try:
-        await asyncio.to_thread(replies.draft_reply, p)
+        draft_id = await asyncio.to_thread(replies.draft_reply, p)
     except replies.AlreadyAnswered:
         db.move_status(p["id"], ["approved"], "skipped")
         await _edit(bot, p, "<b>Already answered in Gmail</b> · no draft needed")
@@ -341,6 +342,7 @@ async def approve_reply(bot, p):
         log.warning("proposal %s: draft failed (%s)", p["id"], type(e).__name__)
         await _edit(bot, p, "⚠️ Couldn't save the draft. Try again in a moment.", first_keyboard(p, p["id"]))
         return
+    db.set_result_id(p["id"], "draft_id", draft_id)
 
     try:
         task = await asyncio.to_thread(
@@ -364,13 +366,14 @@ async def approve_event(bot, p):
     if not db.move_status(p["id"], ["pending"], "approved"):
         return  # double tap, or already skipped
     try:
-        await asyncio.to_thread(calendar_client.add_event, p)
+        event_id = await asyncio.to_thread(calendar_client.add_event, p)
     except Exception as e:
         db.move_status(p["id"], ["approved"], "pending")
         log.warning("proposal %s: calendar insert failed (%s)", p["id"], type(e).__name__)
         await _edit(bot, p, "⚠️ Couldn't add it to the calendar. Try again in a moment.",
                     first_keyboard(p, p["id"]))
         return
+    db.set_result_id(p["id"], "calendar_event_id", event_id)
     if p["kind"] != "rsvp":
         await _edit(bot, p, "<b>Added to calendar ✅</b>")
         return
@@ -459,6 +462,8 @@ async def run_session(update: Update, context: ContextTypes.DEFAULT_TYPE, with_b
     if _session_lock.locked():
         await update.message.reply_text("⏳ A session is already starting, it's on its way.")
         return
+    requested_at = datetime.now()  # the session's start, for the trial report
+    kind = "morning" if with_brief else "checknew"
     async with _session_lock:
         if with_brief:
             await send_brief(context.bot)
@@ -481,9 +486,9 @@ async def run_session(update: Update, context: ContextTypes.DEFAULT_TYPE, with_b
                                             "Showing earlier items only.")
             emails = None
         if emails is None:
-            await send_session([], bot=context.bot)
+            await send_session([], bot=context.bot, kind=kind, started_at=requested_at)
             return
-        await send_session(proposals, duplicates, bot=context.bot)
+        await send_session(proposals, duplicates, bot=context.bot, kind=kind, started_at=requested_at)
         pipeline.record_success(started_at, emails, proposals, skipped)
         if skipped:
             await update.message.reply_text(f"⚠️ {len(skipped)} email(s) couldn't be processed and were skipped.")

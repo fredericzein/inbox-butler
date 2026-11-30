@@ -218,6 +218,43 @@ def create_draft(service, raw_message, thread_id):
     return service.users().drafts().create(userId="me", body=body).execute()["id"]
 
 
+# ---------- Read-only checks for the trial report (M6) ----------
+
+def draft_thread(service, draft_id):
+    """The thread a draft sits in, or None if the draft is gone (sent by me, or deleted)."""
+    from googleapiclient.errors import HttpError
+    try:
+        d = service.users().drafts().get(userId="me", id=draft_id, format="minimal").execute(num_retries=RETRIES)
+    except HttpError as e:
+        if e.resp.status == 404:
+            return None
+        raise
+    return d["message"]["threadId"]
+
+
+def thread_labels(service, thread_id):
+    """Each message's labels in a thread, oldest first (e.g. to see a SENT message after a draft)."""
+    thread = service.users().threads().get(userId="me", id=thread_id, format="minimal").execute(num_retries=RETRIES)
+    return [m.get("labelIds", []) for m in thread["messages"]]
+
+
+def count_sent_since(service, since: datetime):
+    """How many messages are in my Sent folder since `since` (all mine: the bot can't send)."""
+    ids, _ = _message_ids(service, f"in:sent after:{int(since.timestamp())}", 500)
+    return len(ids)
+
+
+def from_and_subject(service, message_ids):
+    """(sender name, subject) per email, for my own terminal only. Never stored or logged."""
+    out = []
+    for message_id in message_ids:
+        msg = service.users().messages().get(
+            userId="me", id=message_id, format="metadata", metadataHeaders=["From", "Subject"],
+        ).execute(num_retries=RETRIES)
+        out.append((_header(msg, "From"), _header(msg, "Subject")))
+    return out
+
+
 def fetch_emails_since(service, since: datetime, max_results=300):
     """Return Primary-inbox emails received after `since`, with bodies (see list_full).
 

@@ -78,7 +78,8 @@ def connect():
 def _migrate(conn):
     """Bring a v1 database up to v2. Safe to run every time: it only does what's missing.
 
-    - adds proposals.section (old rows are all to-dos) and proposals.shown_on
+    - adds proposals.section (old rows are all to-dos), proposals.shown_on, proposals.session_id
+    - adds sessions.kind, started_at, finished_at (for the trial report, M6)
     - removes email subjects that v1 stored in payloads (v2 privacy rule)
     """
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(proposals)")}
@@ -86,6 +87,12 @@ def _migrate(conn):
         conn.execute("ALTER TABLE proposals ADD COLUMN section TEXT NOT NULL DEFAULT 'todo'")
     if "shown_on" not in columns:
         conn.execute("ALTER TABLE proposals ADD COLUMN shown_on TEXT")  # day last shown in Telegram
+    if "session_id" not in columns:
+        conn.execute("ALTER TABLE proposals ADD COLUMN session_id INTEGER")  # session that last showed it
+    session_columns = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}
+    for name in ("kind", "started_at", "finished_at"):  # kind: morning / checknew / script
+        if name not in session_columns:
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} TEXT")
     for row in conn.execute("SELECT id, payload FROM proposals WHERE payload LIKE '%\"email_subject\"%'").fetchall():
         p = json.loads(row["payload"])
         p.pop("email_subject", None)
@@ -97,8 +104,8 @@ def _to_dict(row):
     if row is None:
         return None
     p = json.loads(row["payload"])
-    p.update({k: row[k] for k in ("id", "status", "message_id", "todoist_task_id",
-                                  "section", "shown_on", "created_at")})
+    p.update({k: row[k] for k in ("id", "status", "message_id", "todoist_task_id", "session_id",
+                                  "section", "shown_on", "created_at", "updated_at")})
     return p
 
 
@@ -113,11 +120,21 @@ def add_proposal(proposal, section="todo"):
         return cur.lastrowid
 
 
-def mark_shown(proposal_id, message_id, day):
-    """Remember which Telegram message shows this proposal now, and on which day."""
+def mark_shown(proposal_id, message_id, day, session_id=None):
+    """Remember which Telegram message shows this proposal now, on which day, in which session."""
     with connect() as conn:
-        conn.execute("UPDATE proposals SET message_id = ?, shown_on = ? WHERE id = ?",
-                     (message_id, day.isoformat(), proposal_id))
+        conn.execute("UPDATE proposals SET message_id = ?, shown_on = ?, session_id = ? WHERE id = ?",
+                     (message_id, day.isoformat(), session_id, proposal_id))
+
+
+def set_result_id(proposal_id, key, value):
+    """Remember what an approval created (e.g. draft_id, calendar_event_id): an ID, never content.
+    The trial report uses it to check the draft/event really exists."""
+    with connect() as conn:
+        row = conn.execute("SELECT payload FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+        p = json.loads(row["payload"])
+        p[key] = value
+        conn.execute("UPDATE proposals SET payload = ? WHERE id = ?", (json.dumps(p), proposal_id))
 
 
 # ---------- Morning sessions: carry-over, expiry, the cap of 5 ----------
@@ -173,10 +190,32 @@ def supersede_replies(thread_id):
     return [_to_dict(r) for r in rows]
 
 
-def create_session(day, first_section):
+def create_session(day, first_section, kind="script", started_at=None):
+    """`started_at`: when I asked for it (/morning), which is before the email was read."""
+    started = (started_at or datetime.now()).isoformat(timespec="seconds")
     with connect() as conn:
-        return conn.execute("INSERT INTO sessions (day, section, created_at) VALUES (?, ?, ?)",
-                            (day.isoformat(), first_section, _now())).lastrowid
+        return conn.execute(
+            "INSERT INTO sessions (day, section, created_at, kind, started_at) VALUES (?, ?, ?, ?, ?)",
+            (day.isoformat(), first_section, _now(), kind, started)).lastrowid
+
+
+def get_session(session_id):
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def sessions_on(day):
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM sessions WHERE day = ? ORDER BY id", (day.isoformat(),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def session_items(session_id):
+    """Every proposal last shown in this session."""
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM proposals WHERE session_id = ? ORDER BY id", (session_id,)).fetchall()
+    return [_to_dict(r) for r in rows]
 
 
 def move_session(session_id, from_section, to_section):
@@ -185,6 +224,8 @@ def move_session(session_id, from_section, to_section):
     with connect() as conn:
         cur = conn.execute("UPDATE sessions SET section = ? WHERE id = ? AND section = ?",
                            (to_section, session_id, from_section))
+        if cur.rowcount == 1 and to_section == "done":
+            conn.execute("UPDATE sessions SET finished_at = ? WHERE id = ?", (_now(), session_id))
         return cur.rowcount == 1
 
 

@@ -69,6 +69,15 @@ def update_task(task_id, title=None, due_date=None):
     return resp.json()
 
 
+def get_task(task_id):
+    """One task as a dict, or None if it no longer exists (deleted). Read-only."""
+    resp = requests.get(f"{API_URL}/tasks/{task_id}", headers=_headers(), timeout=30)
+    if resp.status_code == 404:
+        return None
+    resp.raise_for_status()
+    return resp.json()
+
+
 # The smoke test only lists tasks: it never creates or changes one.
 if __name__ == "__main__":
     tasks = list_open_tasks()

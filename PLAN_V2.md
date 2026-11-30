@@ -180,8 +180,9 @@ showed v1 only ever read 100 emails). The 16–27 Nov backlog was skipped on pur
 Still shown twice sometimes: a reply plus a regular event from the same email (one Skip tap).
 
 ### M6: Three-morning trial (3 mornings × 10 min)
-Each morning: `/morning`, clear all three sections, then check Todoist, Gmail drafts and
-Calendar. Log it in `trial_log_v2.md`: items per section, approved, landed correctly, duplicates,
+Each morning: `/morning` and clear all three sections. Then ask Claude to "fill in today's log":
+it runs `uv run python scripts/trial_report.py --write N` (read-only checks of Todoist,
+Gmail drafts, Calendar and Sent) and asks me only what it can't measure (useful? missed?). Log it in `trial_log_v2.md`: items per section, approved, landed correctly, duplicates,
 emails sent (must be 0), minutes per session. This also covers v1's unfinished Step 8.
 - [ ] Morning 1
 - [ ] Morning 2

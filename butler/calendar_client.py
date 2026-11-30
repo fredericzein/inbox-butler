@@ -101,6 +101,22 @@ def add_event(p, service=None):
     return event["id"]
 
 
+def get_event(event_id, service=None):
+    """One of my events as a dict (read-only), or None if it was deleted."""
+    from googleapiclient.errors import HttpError
+    service = service or get_service()
+    try:
+        e = service.events().get(calendarId="primary", eventId=event_id).execute()
+    except HttpError as err:
+        if err.resp.status in (404, 410):
+            return None
+        raise
+    if e.get("status") == "cancelled":
+        return None
+    return {"title": e.get("summary", ""), "start": e["start"], "end": e["end"],
+            "has_guests": bool(e.get("attendees")), "description": e.get("description", "")}
+
+
 def format_time(event):
     """'09:00–10:30' or 'All day'."""
     if event["all_day"]:
