@@ -2,6 +2,7 @@
 
 - "new": title matches an open Todoist task or a recent past proposal.
 - "update": the same change to the same task was already proposed recently.
+- "event": same day and similar title as an event proposed recently (M4).
 
 Why simple word matching and not another LLM call: the extractor already sees my open Todoist
 tasks, so it handles "same meaning, different words". This is a cheap, predictable safety net,
@@ -73,7 +74,17 @@ def remove_duplicates(proposals, open_task_titles, past_proposals):
     kept, dropped = [], []
     seen_titles = list(open_task_titles) + [p["title"] for p in past_proposals if p["action"] == "new"]
     seen_updates = {update_key(p) for p in past_proposals if p["action"] == "update"}
+    seen_events = [p for p in past_proposals if p["action"] == "event"]
     for p in proposals:
+        if p["action"] == "event":
+            # Same day + similar title as an event proposed before (any status) or in this batch.
+            twin = next((e for e in seen_events if e["date"] == p["date"] and is_same(p["title"], e["title"])), None)
+            if twin:
+                dropped.append((p, f"event already proposed: “{twin['title']}”"))
+                continue
+            seen_events.append(p)
+            kept.append(p)
+            continue
         if p["action"] == "reply":
             kept.append(p)  # each email is only processed once; cross-section rules come in M5
             continue

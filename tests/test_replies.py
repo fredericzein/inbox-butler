@@ -80,7 +80,7 @@ def _email(**extra):
 
 
 def test_validate_keeps_one_reply_and_drops_blocked_ones():
-    data = {"items": [], "replies": [
+    data = {"items": [], "events": [], "replies": [
         {"email_id": "x", "to_name": "Dana", "summary": "Confirm Thursday 3pm", "confidence": 0.9},
         {"email_id": "x", "to_name": "Dana", "summary": "Second one", "confidence": 0.9},
     ]}

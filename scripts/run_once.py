@@ -41,11 +41,17 @@ def print_table(proposals, emails, skipped, duplicates):
         print(header)
         print("-" * (len(header) + 40))
         for i, p in enumerate(proposals, start=1):
-            due = p["due_date"] or "-"
+            due = p["due_date"] or p.get("date") or "-"
             if p["action"] == "update":
                 due = p["changes"].get("due_date", due)
             print(f"{i:>2}  {p['action']:<6}  {p['confidence']:>4.2f}  {due:<10}  "
                   f"{_cut(p['title'], 45):<45}  {_cut(p['reason'], 60)}")
+            if p["action"] == "event":
+                when = f"{p['start_time']}–{p['end_time']}" if p["start_time"] else "all day"
+                extra = f" · RSVP by {p['rsvp_by']}" if p.get("rsvp_by") else ""
+                print(f"{'':>4}↳ {p['kind']}: {when}{' · ' + p['location'] if p['location'] else ''}{extra}")
+                for c in p["conflicts"]:
+                    print(f"{'':>4}⚠️ conflicts with {c}")
             if p["action"] == "update":
                 for field, new in p["changes"].items():
                     print(f"{'':>4}↳ {field}: {p['before'][field] or '-'} → {new}  (task {p['task_id']})")

@@ -28,7 +28,7 @@ from telegram.error import TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
-from butler import brief, db, pipeline, replies, todoist_client
+from butler import brief, calendar_client, db, pipeline, replies, todoist_client
 from butler.extractor import sender_name
 from butler.google_auth import LoginNeeded
 
@@ -63,6 +63,23 @@ def render_proposal(p):
     head = ""
     if p.get("created_at") and db.is_carry_over(p, date.today()):
         head = f"↩︎ <i>from {_pretty(p['created_at'][:10])}</i>\n"
+    if p["action"] == "event":
+        label = {"event": "📅", "rsvp": "📨 RSVP:", "deadline": "⏰ Deadline:"}[p["kind"]]
+        when = _pretty(p["date"])
+        if p.get("start_time"):
+            when += f", {p['start_time']}–{p['end_time']}"
+        head += f"{label} <b>{e(p['title'])}</b>\n🗓 {when}"
+        head += f" · {e(p['location'])}\n" if p.get("location") else "\n"
+        if p.get("rsvp_by"):
+            head += f"📨 RSVP by {_pretty(p['rsvp_by'])}\n"
+        for c in p.get("conflicts", []):
+            head += f"⚠️ Conflicts with {e(c)}\n"
+        return (
+            head +
+            f"✉️ {e(p['email_from'])}\n"
+            f"💬 {e(p['reason'])}\n"
+            f'🔗 <a href="{e(p["email_link"])}">Open email</a>'
+        )
     if p["action"] == "reply":
         return (
             head +
@@ -93,6 +110,7 @@ def first_keyboard(p, pid):
     first = {
         "update": InlineKeyboardButton("🔄 Update", callback_data=f"upd:{pid}"),
         "reply": InlineKeyboardButton("✅ Approve", callback_data=f"rep:{pid}"),
+        "event": InlineKeyboardButton("✅ Add to calendar", callback_data=f"cal:{pid}"),
     }.get(p["action"], InlineKeyboardButton("✅ Add", callback_data=f"add:{pid}"))
     return InlineKeyboardMarkup([[first, InlineKeyboardButton("⏭ Skip", callback_data=f"skip:{pid}")]])
 
@@ -124,7 +142,7 @@ def date_keyboard(p):
 
 def render_duplicates(duplicates):
     lines = [f"• <i>{html.escape(p['title'])}</i> ≈ {html.escape(match)}" for p, match in duplicates]
-    return "🔁 <b>Skipped as duplicate</b> (already a task or proposed recently):\n" + "\n".join(lines)
+    return "🔁 <b>Skipped as duplicate</b> (already there or proposed recently):\n" + "\n".join(lines)
 
 
 # ---------- The morning session: brief → to-dos → replies → calendar ----------
@@ -132,9 +150,9 @@ def render_duplicates(duplicates):
 # The sections in session order: (key stored in the database, title shown in Telegram).
 SECTIONS = [("todo", "📝 To-dos"), ("reply", "✉️ Replies"), ("event", "📅 Calendar")]
 CAP = 5  # max items shown per section per session; the rest wait for the next session
-COMING_SOON = {"event": "coming in M4"}  # removed as they get built
+COMING_SOON = {}  # sections not built yet (all three are live since M4)  # removed as they get built
 SECTION_KEYS = [key for key, _ in SECTIONS]
-SECTION_OF_ACTION = {"new": "todo", "update": "todo", "reply": "reply"}
+SECTION_OF_ACTION = {"new": "todo", "update": "todo", "reply": "reply", "event": "event"}
 
 
 async def send_session(proposals, duplicates=(), bot=None, with_brief=False):
@@ -187,7 +205,8 @@ async def send_section(bot, session_id, index, duplicates=()):
     key, title = SECTIONS[index]
     chat_id, today = _chat_id(), date.today()
     header = f"<b>{index + 1}/{len(SECTIONS)} {title}</b>"
-    dup_note = ("\n\n" + render_duplicates(duplicates)) if duplicates and key == "todo" else ""
+    mine = [(p, m) for p, m in duplicates if SECTION_OF_ACTION[p["action"]] == key]
+    dup_note = ("\n\n" + render_duplicates(mine)) if mine else ""  # each section lists its own
 
     if key in COMING_SOON:
         await bot.send_message(chat_id, f"{header} · <i>{COMING_SOON[key]}</i>", parse_mode=ParseMode.HTML)
@@ -335,6 +354,37 @@ async def approve_reply(bot, p):
                         f"<i>{html.escape(brief.SEND_REPLY_PREFIX)} {html.escape(p['to_name'])}</i>")
 
 
+async def approve_event(bot, p):
+    """Add to calendar: insert the event (no guests, no notifications). For an RSVP, also add
+    an "RSVP to X" task: the bot never answers the invitation itself."""
+    if not db.move_status(p["id"], ["pending"], "approved"):
+        return  # double tap, or already skipped
+    try:
+        await asyncio.to_thread(calendar_client.add_event, p)
+    except Exception as e:
+        db.move_status(p["id"], ["approved"], "pending")
+        log.warning("proposal %s: calendar insert failed (%s)", p["id"], type(e).__name__)
+        await _edit(bot, p, "⚠️ Couldn't add it to the calendar. Try again in a moment.",
+                    first_keyboard(p, p["id"]))
+        return
+    if p["kind"] != "rsvp":
+        await _edit(bot, p, "<b>Added to calendar ✅</b>")
+        return
+    title = f"RSVP to {p['title']}"
+    try:
+        task = await asyncio.to_thread(
+            todoist_client.create_task, content=title,
+            description=f"{p['reason']}\n\n📧 {p['email_link']}",
+            due_date=p.get("rsvp_by") or p["date"],
+        )
+    except requests.HTTPError as e:
+        log.warning("proposal %s: event added, Todoist refused the RSVP task (%s)", p["id"], e.response.status_code)
+        await _edit(bot, p, "<b>Added to calendar ✅</b> · ⚠️ the RSVP task couldn't be added")
+        return
+    db.set_todoist_task_id(p["id"], task["id"])
+    await _edit(bot, p, f"<b>Added to calendar ✅</b> · task added: <i>{html.escape(title)}</i>")
+
+
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()  # stops the loading spinner on the button
@@ -356,6 +406,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await apply_update(context.bot, p)
     elif kind == "rep" and p["action"] == "reply":
         await approve_reply(context.bot, p)
+    elif kind == "cal" and p["action"] == "event":
+        await approve_event(context.bot, p)
     elif kind == "add":
         if db.move_status(p["id"], ["pending"], "awaiting_date"):
             await _edit(context.bot, p, "<b>When is the deadline?</b>\nTap one, or type a date "

@@ -131,20 +131,20 @@ Notes from the live test: replies are never proposed for emails I sent myself (m
 or my own name, e.g. from my MIT account). A draft made through the API can take a while to
 appear in the Outlook app (its Gmail sync is slow); Gmail web and iPhone Mail show it at once.
 
-### M4: Calendar (3 h)
+### M4: Calendar (3 h). DONE 29 Nov
 Suggest events, deadlines and RSVPs from email. Skip ones already on the calendar and flag conflicts.
-- [ ] Extraction adds calendar items (prompt C2): `{kind: event|deadline|rsvp, title, date,
+- [x] Extraction adds calendar items (prompt C2): `{kind: event|deadline|rsvp, title, date,
       start_time, end_time (or null = all-day), location, rsvp_by, summary, confidence}`.
       A deadline that is also a to-do stays in the to-dos only: the calendar section only gets
       dates to remember with no action of their own (e.g. "Add/drop date").
-- [ ] Already on the calendar? Look at my events that day: same day + similar title
+- [x] Already on the calendar? Look at my events that day: same day + similar title
       (`dedup.is_same`) → dropped and listed as "already on calendar". Gmail often adds
       invitations to the calendar by itself, so this case is common.
-- [ ] Conflicts: any existing timed event overlapping it → "⚠️ Conflicts with <title> 14:00–15:00".
+- [x] Conflicts: any existing timed event overlapping it → "⚠️ Conflicts with <title> 14:00–15:00".
       This is shown as a warning only; I still decide.
-- [ ] Telegram: "📅 <title>" / "🗓 Thu 20 Nov, 18:00–19:30 · <location>" / ⚠️ conflict /
+- [x] Telegram: "📅 <title>" / "🗓 Thu 20 Nov, 18:00–19:30 · <location>" / ⚠️ conflict /
       🔗 Open email → [✅ Add to calendar] [⏭ Skip].
-- [ ] On Approve: `events.insert` on the primary calendar (no attendees, `sendUpdates="none"`,
+- [x] On Approve: `events.insert` on the primary calendar (no attendees, `sendUpdates="none"`,
       email link in the description). For `rsvp`, also the task "RSVP to <title>" (due `rsvp_by`).
       Edit the message to "Added to calendar ✅".
 
@@ -152,6 +152,10 @@ Suggest events, deadlines and RSVPs from email. Skip ones already on the calenda
 "RSVP by Friday" becomes an rsvp, and an event already on my calendar is dropped. Live: approving
 one puts it on Google Calendar at the right time (America/New_York), and the RSVP adds its task.
 A deliberately overlapping event shows the ⚠️ conflict line.
+
+Notes from testing: prompt rules added (only fixed dates become events; "answer the email" is a
+reply, not a to-do; a personal "are you in?" is a reply, formal invitations are RSVPs). Known
+noise for M5: a registration deadline can show up both as an event and inside a reply.
 
 ### M5: Cross-section dedup and the no-send test (1.5 h)
 - [ ] "Never propose the same item twice" across all sections, in `dedup.py`:

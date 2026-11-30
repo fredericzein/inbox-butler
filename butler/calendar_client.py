@@ -1,6 +1,7 @@
-"""Google Calendar client: read my events (primary calendar). Read-only for now.
+"""Google Calendar client: read my events and ADD new ones (primary calendar).
 
-Adding events arrives in M4. This module must never change, move or answer an existing event.
+It never changes, moves, deletes or answers an existing event, and new events have no guests
+and send no notifications (tests/test_no_send.py checks this).
 
 Smoke test:  uv run python -m butler.calendar_client   (prints today's events)
 """
@@ -65,6 +66,39 @@ def events_on(day: date, service=None):
     """My events on this day (local time, America/New_York)."""
     start = datetime.combine(day, time.min, tzinfo=TIMEZONE)
     return events_between(start, start + timedelta(days=1), service=service)
+
+
+def proposal_times(p):
+    """(start, end) of an event proposal: dates for all-day, timezone-aware datetimes otherwise."""
+    day = date.fromisoformat(p["date"])
+    if not p.get("start_time"):
+        return day, day + timedelta(days=1)  # Google's all-day end date is exclusive
+    def at(hhmm):
+        return datetime.combine(day, time.fromisoformat(hhmm), tzinfo=TIMEZONE)
+    return at(p["start_time"]), at(p["end_time"])
+
+
+def add_event(p, service=None):
+    """Add an approved event proposal to my primary calendar. Returns the new event's ID.
+
+    No guests and sendUpdates="none": nobody gets an invitation or an email.
+    """
+    service = service or get_service()
+    start, end = proposal_times(p)
+    if isinstance(start, datetime):
+        when = {"start": {"dateTime": start.isoformat(), "timeZone": TIMEZONE.key},
+                "end": {"dateTime": end.isoformat(), "timeZone": TIMEZONE.key}}
+    else:
+        when = {"start": {"date": start.isoformat()}, "end": {"date": end.isoformat()}}
+    body = {
+        "summary": ("Deadline: " if p["kind"] == "deadline" else "") + p["title"],
+        "description": f"{p['reason']}\n\nAdded by Inbox Butler from: {p['email_link']}",
+        **when,
+    }
+    if p.get("location"):
+        body["location"] = p["location"]
+    event = service.events().insert(calendarId="primary", body=body, sendUpdates="none").execute()
+    return event["id"]
 
 
 def format_time(event):

@@ -1,0 +1,12 @@
+{
+ "date": "Sun, 29 Nov 2026 09:00:00 -0500",
+ "list_unsubscribe": false,
+ "addressed": "to",
+ "answered": false,
+ "subject": "Guest lecture this Thursday",
+ "body": "Dear students,\n\nA reminder that our guest speaker, Dr. Amara Lin, will give a lecture this Thursday from 4:00 to 5:30pm in room E51-345. Attendance is expected for everyone enrolled in the course.\n\nBest,\nRita Novak\nCourse Coordinator",
+ "from": "Rita Novak <rnovak@example.edu>",
+ "id": "synev01",
+ "thread_id": "synevthread01",
+ "snippet": "Dear students,\n\nA reminder that our guest speaker, Dr. Amara Lin, will give a lecture this Thursday "
+}

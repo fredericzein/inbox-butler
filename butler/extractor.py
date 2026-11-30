@@ -1,5 +1,5 @@
 """Extractor: asks the MIT Parley API (see docs/parley.md) to turn emails into proposals:
-to-dos (new/update, v1) and replies (M3). One call per email returns both.
+to-dos (new/update, v1), replies (M3) and calendar events (M4). One call per email returns all three.
 
 Smoke test:  uv run python -m butler.extractor   (ping only, uses the free Llama model)
 Real test:   uv run python scripts/run_once.py --dry-run --fixtures
@@ -49,16 +49,33 @@ propose "new" and mention the possible matching task in the reason.
 Also decide whether the email needs a written REPLY from {my_name} personally. Yes for a direct
 question, a request for information or a decision, or a scheduling question addressed to
 {my_name}. No for newsletters, notifications, receipts, mass emails, FYIs, emails where {my_name}
-is only CC'd and nobody asks them anything (see "addressed_to_me"), invitations that only ask for
-an RSVP (handled separately), or anything fully covered by an action item above (e.g. "fill in the
-form"). At most one reply per email. "to_name" is the sender's first name. "summary" says what
+is only CC'd and nobody asks them anything (see "addressed_to_me"), formal invitations to an event
+with a fixed date that only ask for an RSVP (those go under "events" as "rsvp"), or anything fully
+covered by an action item above (e.g. "fill in the form"). A personal question such as "are you
+in?" or "can you join us?" IS a reply. If the only thing {my_name} needs to do is answer the email itself, put it under
+"replies" and NOT under "items". At most one reply per email. "to_name" is the sender's first name. "summary" says what
 {my_name}'s reply would say, ≤ 15 words, e.g. "Confirm Thursday 3pm works and ask which room".
 
-Return ONLY JSON ("items" and "replies" may be empty lists):
+Also find dates {my_name} would want on their CALENDAR:
+- "event": a meeting, talk, class change or social event {my_name} is invited to or takes part
+  in, with a date (and a time if given),
+- "rsvp": an invitation that asks {my_name} to respond; "date" is the event's date, "rsvp_by"
+  the response deadline if given,
+- "deadline": an important date with NO action of its own (e.g. "last day to drop a class").
+  Anything {my_name} must DO goes in "items" instead, not here.
+Only dates that are already fixed: if the date or time is still being decided (e.g. someone asks
+which slot works), that is a REPLY, not an event. Skip promotional events, webinars from mailing
+lists, events {my_name} is clearly not invited to, and dates in the past. Choosing events never
+changes the decision about replies above: an email can have both. "title" ≤ 8 words. "start_time"/"end_time" are HH:MM (24h) or null;
+a null start_time means all-day. "summary" ≤ 15 words.
+
+Return ONLY JSON ("items", "replies" and "events" may be empty lists):
 {{"items":[{{"action":"new|update","email_id":"...","task_id":null,
 "title":"verb-first, ≤ 10 words","due_date":"YYYY-MM-DD or null",
 "changes":{{"title":null,"due_date":null}}, "reason":"≤ 15 words why", "confidence":0.0-1.0}}],
-"replies":[{{"email_id":"...","to_name":"...","summary":"...","confidence":0.0-1.0}}]}}
+"replies":[{{"email_id":"...","to_name":"...","summary":"...","confidence":0.0-1.0}}],
+"events":[{{"kind":"event|rsvp|deadline","title":"...","date":"YYYY-MM-DD","start_time":null,
+"end_time":null,"location":null,"rsvp_by":null,"summary":"...","confidence":0.0-1.0}}]}}
 
 EMAILS:
 {emails_json}
@@ -71,8 +88,28 @@ _NULLABLE_STRING = {"type": ["string", "null"]}
 RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["items", "replies"],
+    "required": ["items", "replies", "events"],
     "properties": {
+        "events": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["kind", "title", "date", "start_time", "end_time", "location",
+                             "rsvp_by", "summary", "confidence"],
+                "properties": {
+                    "kind": {"type": "string", "enum": ["event", "rsvp", "deadline"]},
+                    "title": {"type": "string"},
+                    "date": {"type": "string"},
+                    "start_time": _NULLABLE_STRING,
+                    "end_time": _NULLABLE_STRING,
+                    "location": _NULLABLE_STRING,
+                    "rsvp_by": _NULLABLE_STRING,
+                    "summary": {"type": "string"},
+                    "confidence": {"type": "number"},
+                },
+            },
+        },
         "replies": {
             "type": "array",
             "items": {
@@ -240,7 +277,82 @@ def validate(raw_text, email, tasks_by_id):
             "email_from": sender_name(email.get("from", "")),
         })
     proposals.extend(_validate_replies(data, email))
+    proposals.extend(_validate_events(data, email))
     return proposals
+
+
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+MAX_EVENTS_PER_EMAIL = 3
+
+
+def _minutes(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def _validate_events(data, email, today=None):
+    """Clean calendar proposals from the model's "events" list.
+
+    Fixed in code rather than trusted: past dates are dropped, deadlines are all-day,
+    a missing or impossible end time becomes start + 1 hour (capped at 23:59).
+    """
+    today = today or date.today()
+    events = data.get("events")
+    if not isinstance(events, list):
+        raise ExtractionError('missing "events" list')
+    out = []
+    for item in events[:MAX_EVENTS_PER_EMAIL]:
+        if not isinstance(item, dict):
+            raise ExtractionError("event is not an object")
+        kind = item.get("kind")
+        if kind not in ("event", "rsvp", "deadline"):
+            raise ExtractionError(f"bad event kind {kind!r}")
+        title = (item.get("title") or "").strip()
+        if not title:
+            raise ExtractionError("empty event title")
+        day = str(item.get("date") or "")
+        if not DATE_RE.match(day):
+            raise ExtractionError(f"bad event date {day!r}")
+        if day < today.isoformat():
+            log.info("email %s: event in the past dropped", email["id"])
+            continue
+        start, end = item.get("start_time"), item.get("end_time")
+        if kind == "deadline" or not (start and TIME_RE.match(str(start))):
+            start = end = None  # all-day
+        elif not (end and TIME_RE.match(str(end))) or _minutes(end) <= _minutes(start):
+            m = min(_minutes(start) + 60, 23 * 60 + 59)
+            end = f"{m // 60:02d}:{m % 60:02d}"
+        rsvp_by = item.get("rsvp_by")
+        if rsvp_by is not None and not DATE_RE.match(str(rsvp_by)):
+            raise ExtractionError(f"bad rsvp_by {rsvp_by!r}")
+        try:
+            confidence = float(item.get("confidence"))
+        except (TypeError, ValueError):
+            raise ExtractionError("event confidence is not a number")
+        if not 0.0 <= confidence <= 1.0:
+            raise ExtractionError(f"event confidence {confidence} out of range")
+        out.append({
+            "action": "event",
+            "kind": kind,
+            "email_id": email["id"],          # our own IDs, not the model's copy
+            "thread_id": email["thread_id"],
+            "task_id": None,
+            "title": title,
+            "date": day,
+            "start_time": start,
+            "end_time": end,
+            "location": (item.get("location") or "").strip() or None,
+            "rsvp_by": rsvp_by if kind == "rsvp" else None,
+            "conflicts": [],                  # filled in by pipeline.check_calendar
+            "due_date": None,
+            "changes": {},
+            "before": None,
+            "reason": (item.get("summary") or "").strip(),
+            "confidence": confidence,
+            "email_link": f"https://mail.google.com/mail/u/0/#all/{email['thread_id']}",
+            "email_from": sender_name(email.get("from", "")),
+        })
+    return out
 
 
 # Senders that are machines, not people: nobody reads a reply to these.
